@@ -20,6 +20,7 @@ static bool utf8(const uint8_t *p,size_t n){
 bool ksl_supported(uint16_t code){return kse_code(code)||ksl_character(code)||ksl_shortcut(code)||(code>=KSL_SELECT&&code<=KSL_PREVIOUS)||(code>=KSL_COMPOUND&&code<KSL_COMPOUND+KSL_ACTIONS);}
 bool ksl_compound_key(uint16_t c){
     return kse_code(c)||ksl_character(c)||ksl_shortcut(c)||c<=0x1fff||(c>=0x5000&&c<=0x52ff)||(c>=0x7700&&c<=0x771f)||
+        c==0x7780||c==0x7781||c==0x7784||c==0x7786||
         (c>=0x7f40&&c<=0x7f5f)||(c>=0x7800&&c<=0x784c)||(c>=0x7c00&&c<=0x7c01)||(c>=0x7c5d&&c<=0x7c5f)||
         c==0x7c73||(c>=0x7c77&&c<=0x7c7a)||c==0x7c7b||(c>=KSL_SELECT&&c<=KSL_PREVIOUS)||
         (c>=0x7e00&&c<=0x7e04)||(c>=0x7e10&&c<=0x7e13)||(c>=0x7e20&&c<=0x7e22);
@@ -426,5 +427,45 @@ uint16_t ksl_tap_delay(const uint8_t *p,uint16_t code){
 }
 uint16_t ksl_hold_term(const uint8_t *p){const uint8_t *t=ksl_typing(p);return ksl_typing_size(p)==32&&(t[14]&1)?rd16(t+16):200;}
 uint8_t ksl_tapping_toggle(const uint8_t *p){const uint8_t *t=ksl_typing(p);return ksl_typing_size(p)==32&&(t[14]&2)?t[26]:5;}
+
+bool ksl_adds_action(const uint8_t *active,const uint8_t *staged,uint16_t target){
+    unsigned active_compounds=0,staged_compounds=0;
+    for(unsigned i=0;i<active[6];i++){
+        uint16_t tap=rd16(active+ksl_compound_at(i)),hold=rd16(active+ksl_compound_at(i)+2);
+        if(tap==target||hold==target)active_compounds++;
+    }
+    for(unsigned i=0;i<staged[6];i++){
+        uint16_t tap=rd16(staged+ksl_compound_at(i)),hold=rd16(staged+ksl_compound_at(i)+2);
+        if(tap==target||hold==target){
+            staged_compounds++;
+            bool found=false;
+            for(unsigned j=0;j<active[6];j++){
+                if(rd16(active+ksl_compound_at(j))==tap&&rd16(active+ksl_compound_at(j)+2)==hold){found=true;break;}
+            }
+            if(!found)return true;
+        }
+    }
+    if(staged_compounds>active_compounds)return true;
+    for(unsigned i=0;i<32;i++){
+        uint16_t entry[5];
+        if(!ksl_extra_combo(staged,i,entry)||entry[4]!=target)continue;
+        bool found=false;
+        for(unsigned j=0;j<32;j++){
+            uint16_t old[5];
+            if(ksl_extra_combo(active,j,old)&&!memcmp(old,entry,sizeof(entry))){found=true;break;}
+        }
+        if(!found)return true;
+    }
+    unsigned active_count=rd16(active+480),staged_count=rd16(staged+480);
+    for(unsigned c=0;c<staged[4];c++){
+        unsigned active_hits=0,staged_hits=0;
+        if(c<active[4])for(unsigned i=0;i<active_count;i++)
+            if(rd16(active+ksl_binding_at(active)+i*ksl_binding_stride(active)+c*2)==target)active_hits++;
+        for(unsigned i=0;i<staged_count;i++)
+            if(rd16(staged+ksl_binding_at(staged)+i*ksl_binding_stride(staged)+c*2)==target)staged_hits++;
+        if(staged_hits>active_hits)return true;
+    }
+    return false;
+}
 
 #include "power.inc"

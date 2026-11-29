@@ -11,6 +11,7 @@ extern void kdg_zmk_handle(const uint8_t[32], uint8_t[32]);
 extern bool ks_host_reset(uint32_t);
 extern void ks_host_reset_status(const uint8_t[32], uint8_t[32]);
 extern void ks_word_action(uint16_t, bool);
+extern void ks_word_begin(void);
 void ksn_task(void);
 bool ksn_reset(void);
 void ksn_handle(const uint8_t[32],uint8_t[32],bool);
@@ -155,6 +156,14 @@ void ks_power_flush(void) {
         k_mutex_unlock(&state_mutex);
     }
 }
+static struct ksls_overlay ks_overlay;
+static void ks_live_state_overlay_toggle(bool down) {
+    if (!down) {
+        return;
+    }
+    bool usb_ready = zmk_usb_get_conn_state() == ZMK_USB_CONN_HID && !state.unlocking;
+    ksls_overlay_press(&ks_overlay, k_uptime_get_32(), usb_ready);
+}
 static int observe(const zmk_event_t *event) {
     const struct zmk_position_state_changed *pos = as_zmk_position_state_changed(event);
     k_mutex_lock(&state_mutex, K_FOREVER);
@@ -199,8 +208,10 @@ static int observe(const zmk_event_t *event) {
         ks_lock(&state);
         ks_reset_key_cancel(&reset_key);
         k_msgq_purge(&requests);
-        if (as_zmk_usb_conn_state_changed(event)->conn_state != ZMK_USB_CONN_HID)
+        if (as_zmk_usb_conn_state_changed(event)->conn_state != ZMK_USB_CONN_HID) {
+            ksls_overlay_disarm(&ks_overlay);
             k_sem_give(&tx_ready);
+        }
     }
     k_mutex_unlock(&state_mutex);
     ks_lighting_wake();
@@ -455,12 +466,22 @@ static void dance_tick(struct k_work *work) {
     if(due!=INT64_MAX)k_work_reschedule(&dance_work,K_MSEC(MAX(1,due-k_uptime_get())));
     k_mutex_unlock(&state_mutex);
 }
+static atomic_t pending_output;
+static void output_work_run(struct k_work *work) {
+    (void)work;
+    atomic_val_t action = atomic_set(&pending_output, 0);
+    if (action == 1) zmk_endpoints_select_transport(ZMK_TRANSPORT_USB);
+    else if (action == 2) zmk_endpoints_select_transport(ZMK_TRANSPORT_BLE);
+    else if (action == 3) zmk_endpoints_toggle_transport();
+}
+static K_WORK_DEFINE(output_work, output_work_run);
 static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
     c=ksl_binding(state.active.locales,locale_runtime.active,c);
     if(c==KS_RESET_KEY)return 0;
     if(locale_event(c,e,down))return 0;
+    if(down&&!locale_replaying)ks_word_begin();
     if(c==0x7c73){if(ks_macro_emitting()||ks_locale_override_process(c,e.layer<16?e.layer:0,down))ks_word_action(c,down);return 0;}
-    if(c==0x7780){if(down)zmk_endpoints_select_transport(ZMK_TRANSPORT_USB);return 0;}
+    if(c==0x7780||c==0x7781||c==0x7784||c==0x7786){if(down){atomic_set(&pending_output,c==0x7786?2:c==0x7781?3:1);k_work_submit(&output_work);}return 0;}
     if(repeat_event(c,e,down))return 0;
     if(e.position<KS_KEYS+KS_ENCODERS+KS_COMBOS+256) {
         bool handled=kd_input(&dances,e.position,c,down,e.timestamp,state.active.dances,KD_COUNT,dance_emit,NULL);
@@ -487,7 +508,7 @@ static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
             zmk_keymap_layer_activate(layer);
         else if (!(locked_layers & BIT(layer)))
             zmk_keymap_layer_deactivate(layer);
-        return zmk_behavior_invoke_binding(&mod, e, down);
+        locale_direct_kp++; int ret = zmk_behavior_invoke_binding(&mod, e, down); locale_direct_kp--; return ret;
     }
     if ((c & 0xfff0) == 0x5240 || (c & 0xfff0) == 0x52e0) {
         if (!down)
@@ -596,10 +617,15 @@ static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
         lighting_enabled=true;state.active.generation++;state.active.crc=ks_crc(&state.active,offsetof(struct ks_config,crc));
         k_work_reschedule(&lighting_save_work,K_MSEC(1000));return 0;
     }
+    if(c==KSE_OVERLAY_TOGGLE){ks_live_state_overlay_toggle(down);return 0;}
     if(pointer_key(c,down))return 0;
     if(c==0x7840||c==0x7841)return down?ks_lighting_action(1,c==0x7840):0;
     struct zmk_behavior_binding b = translate(c);
-    return zmk_behavior_invoke_binding(&b, e, down);
+    bool direct = b.behavior_dev && !strcmp(b.behavior_dev, NAME(kp));
+    if (direct) locale_direct_kp++;
+    int ret = zmk_behavior_invoke_binding(&b, e, down);
+    if (direct) locale_direct_kp--;
+    return ret;
 }
 bool ks_frame(uint8_t out[KS_KEYS][3]) {
     k_mutex_lock(&state_mutex, K_FOREVER);
@@ -607,13 +633,15 @@ bool ks_frame(uint8_t out[KS_KEYS][3]) {
     bool awake = lighting_enabled && activity != ZMK_ACTIVITY_SLEEP &&
         ksl_lighting_awake(state.active.locales, k_uptime_get_32() - lighting_activity,
                            activity == ZMK_ACTIVITY_ACTIVE);
-    ks_render(&renderer, &state.active, zmk_keymap_highest_layer_active(), host_locks, awake,
-              k_uptime_get(), out);
+    int64_t now = k_uptime_get();
+    uint8_t locks = host_locks | ksl_extra_indicators(&locale_runtime, now);
+    ks_render(&renderer, &state.active, zmk_keymap_highest_layer_active(), locks, awake,
+              now, out);
     uint8_t factor=(unsigned)kse_brightness(state.active.locales,k_uptime_get_32()-lighting_activity,locale_runtime.extended.dim_soon)*kspw_factor(state.active.locales)/255;
     for(unsigned i=0;i<KS_KEYS;i++)for(unsigned j=0;j<3;j++)out[i][j]=(unsigned)out[i][j]*factor/255;
     unsigned layer=zmk_keymap_highest_layer_active();
     bool animation=!state.active.mode || (((unsigned)state.active.animation_layers[0] | (unsigned)state.active.animation_layers[1]<<8)&(1u<<layer));
-    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21]);
+    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || ksl_dynamic_macro_recording(&locale_runtime));
     k_mutex_unlock(&state_mutex);
     return streaming;
 }
@@ -657,12 +685,19 @@ static void live_state_request(const uint8_t *in, uint8_t *out) {
         out[5] = 2;
         return;
     }
-    for (unsigned i = 5; i < 32; i++) {
+    uint8_t op = in[5];
+    if (op > KSLS_OP_DISARM) {
+        out[5] = 2;
+        return;
+    }
+    for (unsigned i = 6; i < 32; i++) {
         if (in[i]) {
             out[5] = 2;
             return;
         }
     }
+    bool usb_ready = zmk_usb_get_conn_state() == ZMK_USB_CONN_HID && !state.unlocking;
+    bool overlay_matrix = ksls_overlay_request(&ks_overlay, op, k_uptime_get_32(), usb_ready);
     struct ksls_snapshot snap;
     memset(&snap, 0, sizeof(snap));
     uint16_t mask = 0;
@@ -679,8 +714,11 @@ static void live_state_request(const uint8_t *in, uint8_t *out) {
     if (host_locks & 0x01u) snap.flags |= KSLS_FLAG_NUM_LOCK;
     if (host_locks & 0x04u) snap.flags |= KSLS_FLAG_SCROLL_LOCK;
     if (ks_word_active()) snap.flags |= KSLS_FLAG_CAPS_WORD;
+    if (ks_overlay.armed) snap.flags |= KSLS_FLAG_OVERLAY_ARMED;
+    snap.toggle_seq = ks_overlay.toggle_seq;
     snap.computer = (uint8_t)ks_locale_computer();
-    bool unlocked = state.unlocked && !state.unlocking;
+    bool unlocked = (op == KSLS_OP_ACTIVE) &&
+                    ((state.unlocked && !state.unlocking) || overlay_matrix);
     if (unlocked) {
         snap.matrix_len = (uint8_t)((KS_KEYS + 7u) / 8u);
         for (unsigned i = 0; i < snap.matrix_len; i++) {
@@ -769,6 +807,7 @@ static void run(void *a, void *b, void *c) {
         if (input[3] == 10 && !output[5]) {
             ks_nkro_action(0x7012,true);
             locked_layers = 0;
+            ksls_overlay_disarm(&ks_overlay);
             base_layer = 0;
             lighting_enabled = true;
             memset(tap_latched, 0, sizeof(tap_latched));

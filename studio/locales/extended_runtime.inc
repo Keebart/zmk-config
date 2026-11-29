@@ -161,11 +161,129 @@ static char ex_ascii(uint16_t c,uint8_t mods){
     if(c==30&&mods&0x22)return '!';
     return 0;
 }
+static bool ex_dyn_recordable(uint16_t code){
+    return (code>=4&&code<=0x1fff)||ksl_character(code)||ksl_shortcut(code)||(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT);
+}
+static void ex_dyn_stop_record(struct kse_runtime *e){
+    if(!e->dyn_recording)return;
+    unsigned slot=e->dyn_recording-1;
+    if(slot<2){
+        while(e->dyn_rec_held_count>0&&e->dyn_len[slot]<KSE_DYN_EVENTS){
+            uint16_t held=e->dyn_rec_held[--e->dyn_rec_held_count];
+            e->dyn_events[slot][e->dyn_len[slot]++]=(struct kse_dyn_event){.code=held,.down=0};
+        }
+    }
+    e->dyn_rec_held_count=0;
+    e->dyn_recording=0;
+}
+static void ex_dyn_record(struct ksl_runtime *r,uint16_t code,bool down){
+    struct kse_runtime *e=&r->extended;
+    if(!e->dyn_recording||e->emitting||!ex_dyn_recordable(code))return;
+    unsigned slot=e->dyn_recording-1;
+    if(slot>=2)return;
+    if(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT){
+        if(!down)return;
+        if((unsigned)e->dyn_len[slot]+e->dyn_rec_held_count+1>KSE_DYN_EVENTS){ex_dyn_stop_record(e);return;}
+        e->dyn_events[slot][e->dyn_len[slot]++]=(struct kse_dyn_event){.code=code,.down=1};
+        if((unsigned)e->dyn_len[slot]+e->dyn_rec_held_count>=KSE_DYN_EVENTS)ex_dyn_stop_record(e);
+        return;
+    }
+    if(down){
+        if(e->dyn_rec_held_count>=16||(unsigned)e->dyn_len[slot]+e->dyn_rec_held_count+2>KSE_DYN_EVENTS){ex_dyn_stop_record(e);return;}
+        e->dyn_events[slot][e->dyn_len[slot]++]=(struct kse_dyn_event){.code=code,.down=1};
+        e->dyn_rec_held[e->dyn_rec_held_count++]=code;
+    }else{
+        for(unsigned i=e->dyn_rec_held_count;i>0;i--){
+            if(e->dyn_rec_held[i-1]==code){
+                memmove(e->dyn_rec_held+i-1,e->dyn_rec_held+i,(e->dyn_rec_held_count-i)*sizeof(*e->dyn_rec_held));
+                e->dyn_rec_held_count--;
+                if(e->dyn_len[slot]<KSE_DYN_EVENTS)
+                    e->dyn_events[slot][e->dyn_len[slot]++]=(struct kse_dyn_event){.code=code,.down=0};
+                if(e->dyn_len[slot]>=KSE_DYN_EVENTS)ex_dyn_stop_record(e);
+                return;
+            }
+        }
+    }
+}
+static void ex_dyn_held_add(struct kse_runtime *e,uint16_t source,uint16_t output,bool character){
+    for(unsigned i=0;i<16;i++)if(!e->dyn_held[i].used){
+        e->dyn_held[i]=(struct kse_dyn_held){.source=source,.output=output,.character=character,.used=true};
+        return;
+    }
+}
+static bool ex_dyn_held_take(struct kse_runtime *e,uint16_t source,struct kse_dyn_held *out){
+    for(unsigned i=0;i<16;i++)if(e->dyn_held[i].used&&e->dyn_held[i].source==source){
+        *out=e->dyn_held[i];e->dyn_held[i].used=false;return true;
+    }
+    return false;
+}
+static bool ex_dyn_has_held(const struct kse_runtime *e){
+    for(unsigned i=0;i<16;i++)if(e->dyn_held[i].used)return true;
+    return false;
+}
+static void ex_dyn_play_stop(struct ksl_runtime *r,const struct ksl_io *io){
+    struct kse_runtime *e=&r->extended;
+    for(unsigned i=16;i>0;i--)if(e->dyn_held[i-1].used){
+        struct kse_dyn_held h=e->dyn_held[i-1];e->dyn_held[i-1].used=false;
+        if(h.character){bool prior=e->emitting;e->emitting=true;ksl_character_release(r,h.output,io);e->emitting=prior;}
+        else ex_action(r,h.output,false,io);
+    }
+    e->dyn_playing=0;e->dyn_play_at=0;e->dyn_due=0;
+}
+static void ex_dyn_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
+    struct kse_runtime *e=&r->extended;
+    if(!e->dyn_playing||e->unicode_count||now<e->dyn_due)return;
+    unsigned slot=e->dyn_playing-1;
+    if(slot>=2||e->dyn_play_at>=e->dyn_len[slot]){ex_dyn_play_stop(r,io);return;}
+    struct kse_dyn_event ev=e->dyn_events[slot][e->dyn_play_at++];
+    uint8_t effective=io->mods?io->mods(io->context):mods;
+    if(ev.down){
+        if(ev.code>=KSE_UNICODE&&ev.code<KSE_UNICODE+KSE_UNICODE_COUNT){
+            ex_unicode(r,p,ev.code,now,effective,io);
+        }else if(ksl_character(ev.code)){
+            if(io->stroke){
+                bool prior=e->emitting;e->emitting=true;
+                bool held=ksl_character_press(r,p,ev.code,ev.code,effective,caps,io);
+                e->emitting=prior;
+                if(held)ex_dyn_held_add(e,ev.code,ev.code,true);
+            }else{
+                bool prior=e->emitting;e->emitting=true;
+                ksl_emit_character(p,r->active,ev.code,effective,caps,io);
+                e->emitting=prior;
+            }
+        }else if(ksl_shortcut(ev.code)){
+            uint16_t resolved=ksl_shortcut_code(p,r->active,ev.code);
+            if(resolved){ex_action(r,resolved,true,io);ex_dyn_held_add(e,ev.code,resolved,false);}
+        }else{
+            ex_action(r,ev.code,true,io);
+            ex_dyn_held_add(e,ev.code,ev.code,false);
+        }
+    }else{
+        struct kse_dyn_held h;
+        if(ex_dyn_held_take(e,ev.code,&h)){
+            if(h.character){bool prior=e->emitting;e->emitting=true;ksl_character_release(r,h.output,io);e->emitting=prior;}
+            else ex_action(r,h.output,false,io);
+        }
+    }
+    if(e->dyn_play_at>=e->dyn_len[slot]){
+        if(!ex_dyn_has_held(e))e->dyn_playing=0;
+        else e->dyn_due=now+10;
+    }else{
+        e->dyn_due=now+10;
+    }
+}
+bool ksl_dynamic_macro_recording(const struct ksl_runtime *r){return r->extended.dyn_recording!=0;}
+uint8_t ksl_extra_indicators(const struct ksl_runtime *r,int64_t now){
+    if(!r->extended.dyn_recording)return 0;
+    int64_t elapsed=now>=r->extended.dyn_rec_start?now-r->extended.dyn_rec_start:0;
+    return ((elapsed/KSE_DYN_BLINK_MS)&1)==0?KSE_INDICATOR_MACRO_RECORDING:0;
+}
 // Pair transformed presses with their original source, including held Characters.
 static bool ex_release(struct ksl_runtime *r,unsigned pos,const struct ksl_io *io){
     for(unsigned i=0;i<32;i++)if(r->extended.edges[i].used&&r->extended.edges[i].pos==pos){
         struct kse_edge edge=r->extended.edges[i];r->extended.edges[i].used=false;
         if(edge.release){
+            ex_dyn_record(r,edge.code,false);
             if(ksl_character(edge.code))ksl_character_release(r,edge.code,io);
             else ex_action(r,edge.code,false,io);
         }
@@ -177,11 +295,18 @@ static void ex_unlock_key(struct ksl_runtime *r,uint16_t code,const struct ksl_i
     if(ksl_character(code))ksl_character_release(r,code,io);
     else ex_action(r,code,false,io);
 }
+static unsigned ex_shift(uint16_t code){return code==0xe1||code==0x0200?1:code==0xe5||code==0x1200?2:0;}
 static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t code,bool down,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     struct kse_runtime *e=&r->extended;const uint8_t *v=kse_options(p);if(e->emitting)return false;
-    unsigned shift=code==0xe1?1:code==0xe5?2:0;
+    unsigned shift=ex_shift(code);
+    uint8_t remaining_mods=(!down&&shift)?(mods&(uint8_t)~(shift==1?0x02:0x20)):mods;
     if(!down&&shift&&e->shifts[shift-1])e->shifts[shift-1]--;
-    if(!down&&ex_release(r,pos,io))return true;
+    if(!down&&ex_release(r,pos,io)){
+        uint8_t after=io->mods?io->mods(io->context):remaining_mods;
+        if(shift)after&=(uint8_t)~(shift==1?0x02:0x20);
+        if(!e->shifts[0]&&!e->shifts[1]&&!(after&0x22))e->both_shifts=false;
+        return true;
+    }
     if(down&&code!=KSE_LUMINO)e->dim_soon=false;
     // A momentary layer can disappear while locked. Keep the activating switch
     // usable for unlocking, including when its current binding is transparent.
@@ -200,10 +325,32 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
     }
     // Releases still pass so locking cannot strand a previously held key.
     if(e->keyboard_lock&&down){ex_edge(e,pos);return true;}
+    if(code>=KSE_DYN_REC1&&code<=KSE_DYN_PLAY2){
+        if(down){
+            if(e->dyn_recording){
+                ex_dyn_stop_record(e);
+            }else if(code==KSE_DYN_REC1||code==KSE_DYN_REC2){
+                ex_dyn_play_stop(r,io);
+                unsigned slot=code-KSE_DYN_REC1;
+                e->dyn_len[slot]=0;e->dyn_rec_held_count=0;
+                e->dyn_recording=(uint8_t)(slot+1);e->dyn_rec_start=now;
+            }else if(code==KSE_DYN_STOP){
+                ex_dyn_play_stop(r,io);
+            }else{
+                unsigned slot=code-KSE_DYN_PLAY1;
+                ex_dyn_play_stop(r,io);
+                if(e->dyn_len[slot]){
+                    e->dyn_playing=(uint8_t)(slot+1);e->dyn_play_at=0;e->dyn_due=now;
+                    ex_dyn_tick(r,p,now,mods,caps,io);
+                }
+            }
+        }
+        return true;
+    }
     if(code>=0x7f90&&code<=0x7f93){if(down)e->unicode_mode[r->active]=code-0x7f90;return true;}
     if(code==KSE_SENTENCE){if(down){e->sentence=!e->sentence;e->capitalize=true;e->terminal=false;e->text_len=0;}return true;}
     if(code==KSE_KEY_LOCK){if(down)e->arm_lock=!e->arm_lock;return true;}
-    if(code==KSE_JIGGLER||(code>=0x7011&&code<=0x7013)){ex_action(r,code,down,io);return true;}
+    if(code==KSE_JIGGLER||code==KSE_OVERLAY_TOGGLE||(code>=0x7011&&code<=0x7013)){ex_action(r,code,down,io);return true;}
     if(code==KSE_LUMINO){if(down)e->dim_soon=true;return true;}
     if(code==KSE_SWAP||(code>=0x56f2&&code<=0x56f6)){
         if(code==0x56f2||code==0x56f3){if(down&&!e->swap_temporary){e->swap_previous=e->swap;e->swap_temporary=true;e->swap=code==0x56f2;}else if(!down&&e->swap_temporary){e->swap=e->swap_previous;e->swap_temporary=false;}}
@@ -214,15 +361,16 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
     // Count logical Shift presses, not just HID bits: both home-row keys may
     // intentionally use Left Shift. Caps Word itself clears those HID bits.
     if(down&&shift&&e->shifts[shift-1]<255)e->shifts[shift-1]++;
-    if(!e->shifts[0]&&!e->shifts[1]&&!(mods&0x22))e->both_shifts=false;
-    if(!down)return false;
+    if(!e->shifts[0]&&!e->shifts[1]&&!(remaining_mods&0x22))e->both_shifts=false;
+    if(!down){ex_dyn_record(r,code,false);return false;}
+    uint8_t effective=io->mods?io->mods(io->context):mods;
     if(e->leader){
         uint16_t tap=kse_leader_tap(p,code);
         if(tap==41){e->leader=false;e->leader_count=0;ex_edge(e,pos);return true;}
-        if(((tap>=4&&tap<=0xdf)||(tap>=0x104&&tap<=0x1fff)||ksl_character(tap))&&e->leader_count<5){if(!(v[1]&8)&&(mods&0x22)){
+        if(((tap>=4&&tap<=0xdf)||(tap>=0x104&&tap<=0x1fff)||ksl_character(tap))&&e->leader_count<5){if(!(v[1]&8)&&(effective&0x22)){
             if(ksl_character(tap))tap=ksl_shifted_character(p,r->active,tap);
             else if(tap<0x2000)tap|=(tap&0x1000)?0x1200:0x0200;
-        }e->leader_keys[e->leader_count++]=(v[1]&8)?code:tap;ex_edge(e,pos);if(v[1]&4)e->leader_due=now+ex16(v+16);if(e->leader_count==5)ex_leader_end(r,p,now,mods,caps,io);return true;}
+        }e->leader_keys[e->leader_count++]=(v[1]&8)?code:tap;ex_edge(e,pos);if(v[1]&4)e->leader_due=now+ex16(v+16);if(e->leader_count==5)ex_leader_end(r,p,now,effective,caps,io);return true;}
     }
     if(code>=KSL_COMPOUND&&code<KSL_COMPOUND+KSL_ACTIONS)return false;
     if((code>=4&&code<=0x1fff)||ksl_character(code)){
@@ -236,33 +384,33 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
                 if(!ex_edge(e,pos))return false;
                 if(ksl_character(code)){
                     // Composed sequences complete immediately; only a held stroke needs releasing.
-                    if(ksl_character_press(r,p,code,code,mods,caps,io))e->locked[i]=code;
+                    if(ksl_character_press(r,p,code,code,effective,caps,io))e->locked[i]=code;
                 }else{e->locked[i]=code;ex_action(r,code,true,io);}
                 return true;
             }
         }
     }
-    bool locked_shift=false;for(unsigned i=0;i<16;i++)locked_shift|=e->locked[i]==0xe1||e->locked[i]==0xe5;
+    bool locked_shift=false;for(unsigned i=0;i<16;i++)locked_shift|=ex_shift(e->locked[i])!=0;
     if(!locked_shift&&(v[1]&2)&&shift&&((unsigned)e->shifts[0]+e->shifts[1]>=2||(mods&(shift==1?0x20:2)))&&!e->both_shifts){
         e->both_shifts=true;
         // These holds performed the gesture. Retro tapping must not type their
         // tap bindings when the switches are released in either order.
         for(unsigned i=0;i<KSL_HELD;i++){
             struct ksl_held *h=&r->held[i];
-            if(h->used && h->resolved && (h->hold==0xe1 || h->hold==0xe5))h->interrupted=true;
+            if(h->used && h->resolved && ex_shift(h->hold))h->interrupted=true;
         }
         ex_action(r,0x7c73,true,io);ex_action(r,0x7c73,false,io);
         ex_edge(e,pos);return true;
     }
-    if(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT){ex_unicode(r,p,code,now,mods,io);ex_edge(e,pos);return true;}
+    if(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT){ex_dyn_record(r,code,true);ex_unicode(r,p,code,now,effective,io);ex_edge(e,pos);return true;}
     // A modified Enter may be a shortcut. It must still cancel any pending
     // capitalization from the previous line when the newline trigger is off.
     if(e->sentence&&code==40&&(v[1]&16)){
         e->capitalize=false;e->terminal=false;e->text_len=0;e->last_text=now;
     }
-    if(e->sentence&&!(mods&0xdd)){
+    if(e->sentence&&!(effective&0xdd)){
         if(ex16(v+14)&&now-e->last_text>ex16(v+14)){e->capitalize=true;e->terminal=false;e->text_len=0;}e->last_text=now;
-        char c=ex_ascii(code,mods);bool letter=ksl_letter(p,r->active,code)||(code>=4&&code<=29);
+        char c=ex_ascii(code,effective);bool letter=ksl_letter(p,r->active,code)||(code>=4&&code<=29);
         bool upper=e->capitalize&&letter;
         if(c){if(e->text_len==sizeof(e->text)){memmove(e->text,e->text+1,sizeof(e->text)-1);e->text_len--;}e->text[e->text_len++]=c;}
         if(c=='.'||c=='!'||c=='?')e->terminal=!ex_exception(v,e);
@@ -271,16 +419,21 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
         else if(letter){e->capitalize=false;e->terminal=false;}
         if(upper){if(ksl_character(code)){
                 struct kse_edge *edge=ex_edge(e,pos);if(!edge)return false;
-                edge->code=code;edge->release=ksl_character_press(r,p,code,ksl_shifted_character(p,r->active,code),mods,caps,io);
+                uint16_t shifted=ksl_shifted_character(p,r->active,code);
+                edge->code=shifted;edge->release=ksl_character_press(r,p,shifted,shifted,effective,caps,io);
+                ex_dyn_record(r,shifted,true);
+                if(!edge->release)ex_dyn_record(r,shifted,false);
             }
-            else {struct kse_edge *edge=ex_edge(e,pos);if(!edge)return false;edge->code=code|0x0200;edge->release=true;ex_action(r,edge->code,true,io);}return true;}
+            else {struct kse_edge *edge=ex_edge(e,pos);if(!edge)return false;edge->code=code|0x0200;edge->release=true;ex_dyn_record(r,edge->code,true);ex_action(r,edge->code,true,io);}return true;}
     }
+    ex_dyn_record(r,code,true);
     return false;
 }
 static void ex_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     struct kse_runtime *e=&r->extended;if(!e->shifts[0]&&!e->shifts[1]&&!(mods&0x22))e->both_shifts=false;
-    if(e->leader&&now>=e->leader_due)ex_leader_end(r,p,now,mods,caps,io);
+    if(e->leader&&now>=e->leader_due)ex_leader_end(r,p,now,io->mods?io->mods(io->context):mods,caps,io);
     ex_program_tick(r,p,now,io);
+    ex_dyn_tick(r,p,now,mods,caps,io);
     if(e->unicode_count&&now>=e->unicode_due){
         if(e->unicode_at<e->unicode_count){struct ksl_stroke s=e->unicode[e->unicode_at++];if(s.key==57)e->unicode_restore_locks^=2;else if(s.key==83)e->unicode_restore_locks^=1;if(io->sequence)io->sequence(io->context,s.key,s.mods,false);else if(s.key)io->tap(io->context,s.key,s.mods);e->unicode_due=now+10;}
         else {e->unicode_count=e->unicode_at=0;if(io->sequence)io->sequence(io->context,0,0,true);}
@@ -288,6 +441,8 @@ static void ex_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t m
 }
 static void ex_cancel(struct ksl_runtime *r,const struct ksl_io *io){
     struct kse_runtime *e=&r->extended;
+    ex_dyn_stop_record(e);
+    ex_dyn_play_stop(r,io);
     ex_program_release(r,io);
     if(e->unicode_count&&io->sequence){
         if(e->unicode_restore_locks&2)io->sequence(io->context,57,0,false);
@@ -296,5 +451,5 @@ static void ex_cancel(struct ksl_runtime *r,const struct ksl_io *io){
     }
     for(unsigned i=0;i<16;i++)if(e->locked[i])ex_unlock_key(r,e->locked[i],io);
     for(unsigned i=0;i<32;i++)if(e->edges[i].used)ex_release(r,e->edges[i].pos,io);
-    bool sentence=e->sentence,capitalize=e->capitalize;int64_t last_text=e->last_text;uint8_t modes[6];memcpy(modes,e->unicode_mode,6);memset(e,0,sizeof(*e));memcpy(e->unicode_mode,modes,6);e->sentence=sentence;e->capitalize=capitalize;e->last_text=last_text;
+    bool sentence=e->sentence,capitalize=e->capitalize;int64_t last_text=e->last_text;uint8_t modes[6];memcpy(modes,e->unicode_mode,6);memset(e,0,offsetof(struct kse_runtime,dyn_events));memcpy(e->unicode_mode,modes,6);e->sentence=sentence;e->capitalize=capitalize;e->last_text=last_text;
 }

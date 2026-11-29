@@ -83,12 +83,14 @@ void ks_word_action(uint16_t code,bool down){ks_override_prepare();ks_word_proce
 // Observe the originating layer of resolved hold/tap, sticky and physical actions.
 // Wrapping only this Studio build avoids changing upstream ZMK behavior sources.
 extern bool ks_macro_emitting(void);
+extern bool ks_locale_native_shift(const char *,uint32_t,unsigned,bool,int64_t);
 extern int __real_zmk_behavior_invoke_binding(const struct zmk_behavior_binding *,struct zmk_behavior_binding_event,bool);
 int __wrap_zmk_behavior_invoke_binding(const struct zmk_behavior_binding *binding,struct zmk_behavior_binding_event event,bool down){
     k_mutex_lock(&state_mutex,K_FOREVER);
     uint8_t previous=source_layer;source_layer=event.layer<16?event.layer:0;
     // QMK macro bytecode injects reports directly, outside process_key_override.
     bool macro=ks_macro_emitting();
+    if(!macro && binding && ks_locale_native_shift(binding->behavior_dev,binding->param1,event.position,down,event.timestamp)){source_layer=previous;k_mutex_unlock(&state_mutex);return 0;}
     if(macro)bypass++;
     int result=__real_zmk_behavior_invoke_binding(binding,event,down);
     if(macro)bypass--;

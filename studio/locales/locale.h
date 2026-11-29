@@ -87,3 +87,4 @@ unsigned ksl_binding_at(const uint8_t *);
 unsigned ksl_binding_stride(const uint8_t *);
 unsigned ksl_prefix_end(const uint8_t *);
 bool ksl_extra_combo(const uint8_t *,unsigned,uint16_t[5]);
+bool ksl_adds_action(const uint8_t *,const uint8_t *,uint16_t);

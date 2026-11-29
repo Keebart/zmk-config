@@ -25,7 +25,7 @@ uint32_t ks_crc(const void *data, size_t n) {
     return ~c;
 }
 bool ks_supported(uint16_t c) {
-    if(kse_code(c) || c == 0x7c03 || c == 0x7c73 || c == 0x7780) return true; // kse_code(c) || shared Studio actions
+    if(kse_code(c) || c == 0x7c03 || c == 0x7c73 || c == 0x7780 || c == 0x7781 || c == 0x7784 || c == 0x7786) return true; // kse_code(c) || shared Studio actions
     return (c>=KSL_BINDING&&c<KSL_BINDING+KSL_BINDINGS) || ksl_supported(c) || (c >= KD_BASE && c < KD_BASE + KD_COUNT) || (c >= 0x7700 && c < 0x7700 + KM_COUNT) || c <= 0x51ff || (c >= 0x5240 && c <= 0x524f) || (c >= 0x52c0 && c <= 0x52cf) ||
            (c >= 0x52e0 && c <= 0x52ef) || (c >= 0x7c77 && c <= 0x7c7a) || c == 0x7c7b ||
            (c >= 0x7c5d && c <= 0x7c5f) || (c >= 0x7f40 && c <= 0x7f5f) || (c >= 0x7840 && c <= 0x7841) || (c >= 0x7820 && c <= 0x782a) || (c >= 0x5200 && c <= 0x520f) ||
@@ -33,6 +33,62 @@ bool ks_supported(uint16_t c) {
            (c >= 0x5280 && c <= 0x528f) || (c >= 0x7c00 && c <= 0x7c01) ||
            (c >= 0x7e00 && c <= 0x7e04) || (c >= 0x7e10 && c <= 0x7e13) ||
            (c >= 0x7e20 && c <= 0x7e22);
+}
+static bool ks_code_contains(const uint8_t *locales, uint16_t code, uint16_t target) {
+    if (code == target)
+        return true;
+    if (code >= KSL_COMPOUND && code < KSL_COMPOUND + locales[6]) {
+        return ksl_compound(locales, code, 0) == target || ksl_compound(locales, code, 1) == target;
+    }
+    if (code >= KSL_BINDING && code < KSL_BINDING + KSL_BINDINGS) {
+        for (unsigned c = 0; c < locales[4]; c++) {
+            uint16_t bound = ksl_binding(locales, c, code);
+            if (bound == target)
+                return true;
+            if (bound >= KSL_COMPOUND && bound < KSL_COMPOUND + locales[6]) {
+                if (ksl_compound(locales, bound, 0) == target || ksl_compound(locales, bound, 1) == target)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+static bool ks_adds_overlay_toggle(const struct ks_config *active, const struct ks_config *staged) {
+    for (unsigned i = 0; i < KS_COMBO_AT; i++) {
+        if (ks_code_contains(staged->locales, staged->keys[i], KSE_OVERLAY_TOGGLE) &&
+            !ks_code_contains(active->locales, active->keys[i], KSE_OVERLAY_TOGGLE))
+            return true;
+    }
+    for (unsigned i = 0; i < KS_COMBOS; i++) {
+        const uint16_t *ac = &active->keys[KS_COMBO_AT + i * 5];
+        const uint16_t *sc = &staged->keys[KS_COMBO_AT + i * 5];
+        if (ks_code_contains(staged->locales, sc[4], KSE_OVERLAY_TOGGLE) &&
+            (memcmp(ac, sc, 10) || !ks_code_contains(active->locales, ac[4], KSE_OVERLAY_TOGGLE)))
+            return true;
+    }
+    for (unsigned i = 0; i < KD_COUNT; i++) {
+        const struct kd_entry *ad = &active->dances[i], *sd = &staged->dances[i];
+        bool has = ks_code_contains(staged->locales, sd->tap, KSE_OVERLAY_TOGGLE) ||
+                   ks_code_contains(staged->locales, sd->hold, KSE_OVERLAY_TOGGLE) ||
+                   ks_code_contains(staged->locales, sd->twice, KSE_OVERLAY_TOGGLE) ||
+                   ks_code_contains(staged->locales, sd->tap_hold, KSE_OVERLAY_TOGGLE);
+        if (has && memcmp(ad, sd, sizeof(*sd)))
+            return true;
+    }
+    for (unsigned i = 0; i < KS_OVERRIDE_COUNT; i++) {
+        const struct ks_override *ao = &active->overrides[i], *so = &staged->overrides[i];
+        if (ks_code_contains(staged->locales, so->replacement, KSE_OVERLAY_TOGGLE) &&
+            (memcmp(ao, so, sizeof(*so)) || !ks_code_contains(active->locales, ao->replacement, KSE_OVERLAY_TOGGLE)))
+            return true;
+    }
+    for (unsigned i = 0; i < KAR_COUNT; i++) {
+        const struct kar_rule *ar = &active->repeats[i], *sr = &staged->repeats[i];
+        bool has = ks_code_contains(staged->locales, sr->keycode, KSE_OVERLAY_TOGGLE) ||
+                   ks_code_contains(staged->locales, sr->alt_keycode, KSE_OVERLAY_TOGGLE);
+        if (has && memcmp(ar, sr, sizeof(*sr)))
+            return true;
+    }
+    return ksl_adds_action(active->locales, staged->locales, KSE_OVERLAY_TOGGLE);
 }
 bool ks_mapping_changed(const struct ks_config *a, const struct ks_config *b) {
     return memcmp(a->repeats,b->repeats,sizeof(a->repeats)) || memcmp(a->locales,b->locales,KSL_BYTES) || memcmp(a->keys, b->keys, sizeof(a->keys)) || a->default_layer != b->default_layer || memcmp(a->macros, b->macros, KM_BYTES) || memcmp(a->dances,b->dances,sizeof(a->dances)) || memcmp(a->overrides,b->overrides,sizeof(a->overrides));
@@ -109,7 +165,7 @@ bool ks_config_valid(const struct ks_config *c) {
             return false;
     for (unsigned i = KS_KEY_COUNT * 3; i < KS_PALETTE_SIZE; i += 4) {
         uint8_t mask = c->palette[i];
-        if (mask && (mask > 16 || (mask & (mask - 1))))
+        if (mask && (mask > 32 || (mask & (mask - 1))))
             return false;
     }
     for (unsigned i = 0; i < 64; i++) {
@@ -374,7 +430,7 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
                 memcmp(&s->active.dances[i], d, sizeof(*d)))
                 protected_dance = true;
         }
-        if (!s->unlocked && (protected_dance || (memcmp(s->active.macros, s->staged.macros, KM_BYTES) && !ks_restore_matches(s->staged.macros, KM_BYTES)))) {
+        if (!s->unlocked && (protected_dance || ks_adds_overlay_toggle(&s->active, &s->staged) || (memcmp(s->active.macros, s->staged.macros, KM_BYTES) && !ks_restore_matches(s->staged.macros, KM_BYTES)))) {
             out[5] = 3;
             break;
         }

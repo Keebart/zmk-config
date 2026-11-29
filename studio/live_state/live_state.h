@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#define KSLS_VERSION 1u
-#define KSLS_PAYLOAD_BYTES 19u
+#define KSLS_VERSION 2u
+#define KSLS_PAYLOAD_BYTES 20u
 #define KSLS_MAX_MATRIX_BYTES 10u
 
 #define KSLS_FLAG_CAPS_LOCK        (1u << 0)
@@ -13,6 +13,58 @@
 #define KSLS_FLAG_CAPS_WORD        (1u << 3)
 #define KSLS_FLAG_MATRIX_UNLOCKED  (1u << 4)
 #define KSLS_FLAG_MATRIX_POSITIONS (1u << 5)
+#define KSLS_FLAG_OVERLAY_ARMED    (1u << 6)
+
+#define KSLS_OP_ACTIVE 0u
+#define KSLS_OP_WATCH  1u
+#define KSLS_OP_DISARM 2u
+
+#define KSLS_OVERLAY_TIMEOUT_MS 2000u
+
+/* Scoped volatile overlay-matrix arming controlled by physical Overlay Toggle presses.
+ * Never grants full Vial/Studio unlock; automatically disarms on toggle off, USB
+ * disconnect, or if Studio stops active live-state polling for > 2 seconds. */
+struct ksls_overlay {
+    bool armed;
+    uint8_t toggle_seq;
+    uint32_t deadline_ms;
+};
+
+static inline void ksls_overlay_disarm(struct ksls_overlay *o) {
+    o->armed = false;
+}
+
+static inline void ksls_overlay_tick(struct ksls_overlay *o, uint32_t now_ms, bool usb_ready) {
+    if (!usb_ready || (o->armed && (int32_t)(now_ms - o->deadline_ms) >= 0)) {
+        o->armed = false;
+    }
+}
+
+static inline void ksls_overlay_press(struct ksls_overlay *o, uint32_t now_ms, bool usb_ready) {
+    ksls_overlay_tick(o, now_ms, usb_ready);
+    if (!usb_ready) {
+        return;
+    }
+    o->toggle_seq++;
+    o->armed = !o->armed;
+    if (o->armed) {
+        o->deadline_ms = now_ms + KSLS_OVERLAY_TIMEOUT_MS;
+    }
+}
+
+static inline bool ksls_overlay_request(struct ksls_overlay *o, uint8_t op, uint32_t now_ms,
+                                        bool usb_ready) {
+    ksls_overlay_tick(o, now_ms, usb_ready);
+    if (op == KSLS_OP_DISARM) {
+        o->armed = false;
+        return false;
+    }
+    if (op == KSLS_OP_ACTIVE && o->armed) {
+        o->deadline_ms = now_ms + KSLS_OVERLAY_TIMEOUT_MS;
+        return true;
+    }
+    return false;
+}
 
 struct ksls_snapshot {
     uint8_t active_layer;
@@ -23,6 +75,7 @@ struct ksls_snapshot {
     uint8_t computer;
     uint8_t matrix_len;
     uint8_t matrix[KSLS_MAX_MATRIX_BYTES];
+    uint8_t toggle_seq;
 };
 
 /* Pack volatile live overlay telemetry. Matrix bytes are strictly zeroed unless unlocked. */
@@ -30,7 +83,8 @@ static inline void ksls_pack(uint8_t out[KSLS_PAYLOAD_BYTES], const struct ksls_
                              bool unlocked, bool positions_format) {
     memset(out, 0, KSLS_PAYLOAD_BYTES);
     uint8_t flags = s->flags & (KSLS_FLAG_CAPS_LOCK | KSLS_FLAG_NUM_LOCK |
-                                KSLS_FLAG_SCROLL_LOCK | KSLS_FLAG_CAPS_WORD);
+                                KSLS_FLAG_SCROLL_LOCK | KSLS_FLAG_CAPS_WORD |
+                                KSLS_FLAG_OVERLAY_ARMED);
     if (positions_format) {
         flags |= KSLS_FLAG_MATRIX_POSITIONS;
     }
@@ -55,4 +109,5 @@ static inline void ksls_pack(uint8_t out[KSLS_PAYLOAD_BYTES], const struct ksls_
         }
     }
     out[6] = flags;
+    out[19] = s->toggle_seq;
 }

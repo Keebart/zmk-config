@@ -79,3 +79,5 @@ void ksl_emit_unicode(struct ksl_runtime *,const uint8_t *,uint32_t,int64_t,cons
 bool ksl_character_press(struct ksl_runtime *,const uint8_t *,uint16_t,uint16_t,uint8_t,bool,const struct ksl_io *);
 void ksl_character_release(struct ksl_runtime *,uint16_t,const struct ksl_io *);
 uint8_t ksl_character_report_mods(const struct ksl_runtime *,uint8_t);
+bool ksl_dynamic_macro_recording(const struct ksl_runtime *);
+uint8_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);
