@@ -8,7 +8,7 @@
 struct km_vm {
     const uint8_t *bytes;
     size_t at, end;
-    uint16_t held[KM_HELD], tap;
+    uint16_t held[KM_HELD], tap, step_ms;
     uint8_t held_count;
     int64_t due;
     bool active;

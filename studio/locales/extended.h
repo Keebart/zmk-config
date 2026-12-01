@@ -7,7 +7,10 @@
 #define KSE_DYN_PLAY1 0x7c56
 #define KSE_DYN_PLAY2 0x7c57
 #define KSE_INDICATOR_MACRO_RECORDING 0x20u
+#define KSE_INDICATOR_MACRO_PLAYING 0x40u
 #define KSE_DYN_BLINK_MS 400
+#define KSE_MACRO_DELAY_DEFAULT 10u
+#define KSE_MACRO_DELAY_MAX 500u
 #define KSE_LEADER 0x7c58
 #define KSE_KEY_LOCK 0x7c59
 #define KSE_SENTENCE 0x7f80
@@ -22,6 +25,7 @@ const uint8_t *kse_options(const uint8_t *);
 bool kse_valid(const uint8_t *);
 unsigned kse_swap_position(const uint8_t *,unsigned);
 uint8_t kse_brightness(const uint8_t *,uint32_t,bool);
+uint16_t kse_macro_delay(const uint8_t *);
 
 uint16_t kse_leader_tap(const uint8_t *,uint16_t);
 

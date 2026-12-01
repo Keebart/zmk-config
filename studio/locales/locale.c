@@ -305,7 +305,7 @@ uint16_t ksl_shifted_character(const uint8_t *p,unsigned computer,uint16_t code)
     unsigned layout=rd16(p+8+computer*36);
     for(unsigned i=0;i<sizeof(ksl_shift_pairs)/sizeof(*ksl_shift_pairs);i++)if(code==ksl_shift_pairs[i][0]){
         uint16_t shifted=ksl_shift_pairs[i][1];
-        return recipe(layout,shifted,NULL)?shifted:code;
+        return (unicode_character(layout,shifted)||recipe(layout,shifted,NULL))?shifted:code;
     }
     if(unicode_character(layout,code))return unicode_upper(code);
     struct ksl_recipe r;if(!recipe(layout,code,&r))return code;
@@ -356,6 +356,7 @@ bool ksl_resolve(const uint8_t *p,unsigned computer,uint16_t code,uint8_t mods,b
         // Caps Lock reverses letter case, not logical punctuation pairs.
         if(caps&&(r.flags&2)&&target==upper)target=code;
     }else if(caps&&(r.flags&2))target=upper;
+    if(target!=code&&unicode_character(layout,target)){out->unicode=target&0x7fff;return true;}
     struct ksl_recipe translated;
     if(target!=code&&recipe(layout,target,&translated))r=translated;
     out->count=(r.flags&1)?2:1;
@@ -420,6 +421,31 @@ const uint8_t *ksl_typing(const uint8_t *p){
 }
 
 #include "display_labels.inc"
+
+char ksl_ascii(const uint8_t *p,unsigned computer,uint16_t code,uint8_t mods){
+    if(ksl_character(code)){
+        if(mods&0xdd)return 0;
+        if(mods&0x22)code=ksl_shifted_character(p,computer,code);
+        return code>=0x8020&&code<=0x807e?(char)(code&127):0;
+    }
+    if(code>=0x0100&&code<=0x1fff){
+        uint8_t emb=(code&0x1000)?(uint8_t)((code>>4)&0xf0):(uint8_t)((code>>8)&0x0f);
+        mods|=emb;code&=0xff;
+    }
+    if(code<4||code>0xdf||(mods&0xdd))return 0;
+    if(code==44)return ' ';
+    if(code==40)return '\n';
+    unsigned layout=computer<p[4]?rd16(p+8+computer*36):KSL_STOCK_LAYOUT;
+    if(layout>=KSL_LAYOUT_COUNT)layout=KSL_STOCK_LAYOUT;
+    uint16_t raw=(uint16_t)(code|((mods&0x22)?0x0200u:0u));
+    uint32_t ch=label_interpret(layout,raw);
+    if(ch)return (ch>=0x20&&ch<=0x7e)?(char)ch:0;
+    if(code>=4&&code<=29)return (char)((mods&0x22?'A':'a')+code-4);
+    if(code==55)return (mods&0x22)?'>':'.';
+    if(code==56&&(mods&0x22))return '?';
+    if(code==30&&(mods&0x22))return '!';
+    return 0;
+}
 
 uint16_t ksl_tap_delay(const uint8_t *p,uint16_t code){
  const uint8_t *t=ksl_typing(p);

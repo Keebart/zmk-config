@@ -69,6 +69,7 @@ static inline bool ksl_auto_shift_key(const uint8_t *record,uint16_t code){
 uint16_t ksl_shifted_character(const uint8_t *,unsigned,uint16_t);
 bool ksl_letter(const uint8_t *,unsigned,uint16_t);
 bool ksl_auto_shift_character(const uint8_t *,unsigned,uint16_t);
+char ksl_ascii(const uint8_t *,unsigned,uint16_t,uint8_t);
 
 // Returns the full UTF-8 name in a caller-owned buffer, or empty for unnamed layers.
 void ksl_layer_name(const uint8_t *, unsigned, char *, size_t);

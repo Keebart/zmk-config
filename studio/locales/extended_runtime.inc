@@ -151,15 +151,12 @@ static bool ex_exception(const uint8_t *v,const struct kse_runtime *e){
     for(unsigned i=0;i<=v[5];i++)if(i==v[5]||text[i]=='|'){unsigned n=i-start;if(n&&n<=e->text_len&&!memcmp(text+start,e->text+e->text_len-n,n))return true;start=i+1;}
     return false;
 }
-static char ex_ascii(uint16_t c,uint8_t mods){
-    if(c>=0x8020&&c<=0x807e)return (char)(c&127);
-    if(c>=4&&c<=29)return (mods&0x22?'A':'a')+c-4;
-    if(c==44)return ' ';
-    if(c==40)return '\n';
-    if(c==55)return mods&0x22?'>':'.';
-    if(c==56&&mods&0x22)return '?';
-    if(c==30&&mods&0x22)return '!';
-    return 0;
+static bool ex_sentence_end(const uint8_t *v,char c){
+    if(!c)return false;
+    if(!(v[1]&32))return c=='.'||c=='!'||c=='?';
+    const uint8_t *endings=v+32+v[2]*8+v[3]*14+v[4]*2+v[5];
+    for(unsigned i=0;i<v[13];i++)if((char)endings[i]==c)return true;
+    return false;
 }
 static bool ex_dyn_recordable(uint16_t code){
     return (code>=4&&code<=0x1fff)||ksl_character(code)||ksl_shortcut(code)||(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT);
@@ -265,18 +262,24 @@ static void ex_dyn_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8
             else ex_action(r,h.output,false,io);
         }
     }
+    uint16_t delay=kse_macro_delay(p);
     if(e->dyn_play_at>=e->dyn_len[slot]){
         if(!ex_dyn_has_held(e))e->dyn_playing=0;
-        else e->dyn_due=now+10;
+        else e->dyn_due=now+delay;
     }else{
-        e->dyn_due=now+10;
+        e->dyn_due=now+delay;
     }
 }
 bool ksl_dynamic_macro_recording(const struct ksl_runtime *r){return r->extended.dyn_recording!=0;}
+bool ksl_dynamic_macro_playing(const struct ksl_runtime *r){return r->extended.dyn_playing!=0;}
 uint8_t ksl_extra_indicators(const struct ksl_runtime *r,int64_t now){
-    if(!r->extended.dyn_recording)return 0;
-    int64_t elapsed=now>=r->extended.dyn_rec_start?now-r->extended.dyn_rec_start:0;
-    return ((elapsed/KSE_DYN_BLINK_MS)&1)==0?KSE_INDICATOR_MACRO_RECORDING:0;
+    uint8_t mask=0;
+    if(r->extended.dyn_recording){
+        int64_t elapsed=now>=r->extended.dyn_rec_start?now-r->extended.dyn_rec_start:0;
+        if(((elapsed/KSE_DYN_BLINK_MS)&1)==0)mask|=KSE_INDICATOR_MACRO_RECORDING;
+    }
+    if(r->extended.dyn_playing)mask|=KSE_INDICATOR_MACRO_PLAYING;
+    return mask;
 }
 // Pair transformed presses with their original source, including held Characters.
 static bool ex_release(struct ksl_runtime *r,unsigned pos,const struct ksl_io *io){
@@ -410,13 +413,15 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
     }
     if(e->sentence&&!(effective&0xdd)){
         if(ex16(v+14)&&now-e->last_text>ex16(v+14)){e->capitalize=true;e->terminal=false;e->text_len=0;}e->last_text=now;
-        char c=ex_ascii(code,effective);bool letter=ksl_letter(p,r->active,code)||(code>=4&&code<=29);
+        char c=ksl_ascii(p,r->active,code,effective);
+        bool letter=ksl_letter(p,r->active,code)||(code>=4&&code<=29);
+        bool typed_letter=letter||(c>='A'&&c<='Z')||(c>='a'&&c<='z');
         bool upper=e->capitalize&&letter;
         if(c){if(e->text_len==sizeof(e->text)){memmove(e->text,e->text+1,sizeof(e->text)-1);e->text_len--;}e->text[e->text_len++]=c;}
-        if(c=='.'||c=='!'||c=='?')e->terminal=!ex_exception(v,e);
+        if(ex_sentence_end(v,c))e->terminal=!ex_exception(v,e);
         else if(c=='\n'){e->capitalize=!(v[1]&16);e->terminal=false;e->text_len=0;}
         else if(c==' '){if(e->terminal)e->capitalize=true;}
-        else if(letter){e->capitalize=false;e->terminal=false;}
+        else if(typed_letter){e->capitalize=false;e->terminal=false;}
         if(upper){if(ksl_character(code)){
                 struct kse_edge *edge=ex_edge(e,pos);if(!edge)return false;
                 uint16_t shifted=ksl_shifted_character(p,r->active,code);

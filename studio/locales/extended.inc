@@ -32,7 +32,7 @@ static bool leader_output(const uint8_t *v,uint16_t out){
     return (out>=KSE_UNICODE&&out<KSE_UNICODE+v[2])||(ksl_compound_key(out)&&out>1&&!kse_code(out)&&out!=0x7c00&&out!=0x7c01);
 }
 unsigned kse_program(const uint8_t *v,unsigned index){
-    unsigned at=32+v[2]*8+v[3]*14+v[4]*2+v[5];
+    unsigned at=32+v[2]*8+v[3]*14+v[4]*2+v[5]+v[13];
     for(unsigned i=0;i<index;i++)for(unsigned j=0;j<v[32+v[2]*8+i*14+1];j++)at+=3+(v[at]==3?rd16(v+at+1):0);
     return at;
 }
@@ -41,7 +41,7 @@ bool kse_valid(const uint8_t *p){
     if(!(p[7]&16))return true;
     unsigned n=kse_size(p);if(n<34||n>3072||n>kse_end(p)-KSL_BINDING_AT)return false;
     const uint8_t *v=kse_options(p);
-    if((v[0]!=1&&v[0]!=2)||v[1]>31||v[2]>KSE_UNICODE_COUNT||v[3]>32||v[4]>64||v[5]>96||v[12]>100||v[13]||!zero(v+26,6)||(v[0]==1&&rd16(v+24))||(v[0]==2&&!rd16(v+24))||32+v[2]*8+v[3]*14+v[4]*2+v[5]+rd16(v+24)+2!=n)return false;
+    if((v[0]!=1&&v[0]!=2)||v[1]>63||v[2]>KSE_UNICODE_COUNT||v[3]>32||v[4]>64||v[5]>96||v[12]>100||((v[1]&32)?v[13]>16:v[13]!=0)||rd16(v+26)>KSE_MACRO_DELAY_MAX||rd16(v+26)==KSE_MACRO_DELAY_DEFAULT||!zero(v+28,4)||(v[0]==1&&rd16(v+24))||(v[0]==2&&!rd16(v+24))||32+v[2]*8+v[3]*14+v[4]*2+v[5]+v[13]+rd16(v+24)+2!=n)return false;
     for(unsigned i=6;i<12;i++)if(v[i]>3)return false;
     if(rd16(v+14)>60000||!rd16(v+16)||rd16(v+16)>10000||rd16(v+18)>10000||rd16(v+20)>3600||rd16(v+22)>3600)return false;
     unsigned at=32;
@@ -64,6 +64,11 @@ bool kse_valid(const uint8_t *p){
     for(unsigned i=0;i<v[4];i++,at+=2)for(unsigned j=0;j<2;j++){unsigned pos=v[at+j];if(pos>=128||(used[pos/8]&(1u<<(pos%8))))return false;used[pos/8]|=1u<<(pos%8);}
     for(unsigned i=0;i<v[5];i++)if(v[at+i]<32||v[at+i]>126)return false;
     at+=v[5];
+    if(v[1]&32){
+        for(unsigned i=0;i<v[13];i++)if(v[at+i]<33||v[at+i]>126)return false;
+        if(v[13]==3&&v[at]=='.'&&v[at+1]=='!'&&v[at+2]=='?')return false;
+        at+=v[13];
+    }
     for(unsigned i=0;i<v[3];i++){
         unsigned delay=0;
         for(unsigned j=0;j<v[32+v[2]*8+i*14+1];j++){
@@ -91,4 +96,9 @@ uint8_t kse_brightness(const uint8_t *p,uint32_t elapsed,bool soon){
     if(secs&&elapsed>=dim){unsigned low=v[12]*255/100;target=fade&&elapsed-dim<fade?255-(255-low)*(elapsed-dim)/fade:low;}
     if(idle){unsigned start=idle>fade?idle-fade:0;if(elapsed>=idle)target=0;else if(fade&&elapsed>start)target=target*(idle-elapsed)/(idle-start);}
     return target;
+}
+uint16_t kse_macro_delay(const uint8_t *p){
+    if(!(p[7]&16))return KSE_MACRO_DELAY_DEFAULT;
+    uint16_t d=rd16(kse_options(p)+26);
+    return d?d:KSE_MACRO_DELAY_DEFAULT;
 }

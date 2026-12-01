@@ -14,6 +14,7 @@
 #define KSLS_FLAG_MATRIX_UNLOCKED  (1u << 4)
 #define KSLS_FLAG_MATRIX_POSITIONS (1u << 5)
 #define KSLS_FLAG_OVERLAY_ARMED    (1u << 6)
+#define KSLS_FLAG_MACRO_PLAYING    (1u << 7)
 
 #define KSLS_OP_ACTIVE 0u
 #define KSLS_OP_WATCH  1u
@@ -84,7 +85,7 @@ static inline void ksls_pack(uint8_t out[KSLS_PAYLOAD_BYTES], const struct ksls_
     memset(out, 0, KSLS_PAYLOAD_BYTES);
     uint8_t flags = s->flags & (KSLS_FLAG_CAPS_LOCK | KSLS_FLAG_NUM_LOCK |
                                 KSLS_FLAG_SCROLL_LOCK | KSLS_FLAG_CAPS_WORD |
-                                KSLS_FLAG_OVERLAY_ARMED);
+                                KSLS_FLAG_OVERLAY_ARMED | KSLS_FLAG_MACRO_PLAYING);
     if (positions_format) {
         flags |= KSLS_FLAG_MATRIX_POSITIONS;
     }

@@ -37,7 +37,7 @@ struct ksl_deferred {
     uint16_t code;
     int64_t time;
     uint8_t mods;
-    bool down, caps, tap;
+    bool down, caps, tap, hold;
 };
 struct ksl_character_hold { uint16_t code; uint8_t key, mods, suppress, count; };
 struct ksl_runtime {
@@ -80,4 +80,5 @@ bool ksl_character_press(struct ksl_runtime *,const uint8_t *,uint16_t,uint16_t,
 void ksl_character_release(struct ksl_runtime *,uint16_t,const struct ksl_io *);
 uint8_t ksl_character_report_mods(const struct ksl_runtime *,uint8_t);
 bool ksl_dynamic_macro_recording(const struct ksl_runtime *);
+bool ksl_dynamic_macro_playing(const struct ksl_runtime *);
 uint8_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);

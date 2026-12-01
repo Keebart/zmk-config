@@ -450,9 +450,16 @@ static void macro_emit(void *ctx, uint16_t code, bool down) {
 }
 static void macro_run(struct k_work *work) {
     k_mutex_lock(&state_mutex, K_FOREVER);
+    bool was_active = macro_vm.active;
+    macro_vm.step_ms = kse_macro_delay(state.active.locales);
     km_tick_text(&macro_vm, k_uptime_get(), macro_emit, locale_text, NULL);
-    if (macro_vm.active) k_work_reschedule(&macro_work, K_MSEC(5));
+    bool active = macro_vm.active;
+    if (active) {
+        int64_t wait = macro_vm.due - k_uptime_get();
+        k_work_reschedule(&macro_work, K_MSEC(wait > 1 ? (wait < 5 ? wait : 5) : 1));
+    }
     k_mutex_unlock(&state_mutex);
+    if (was_active != active) ks_lighting_wake();
 }
 static void dance_emit(void *ctx, unsigned position, uint16_t code, enum kd_action action) {
     struct zmk_behavior_binding_event e={.position=KS_KEYS+KS_ENCODERS+KS_COMBOS+256+position,.timestamp=k_uptime_get(),.layer=0,.source=ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL};
@@ -491,11 +498,14 @@ static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
     }
 
     if (c >= 0x7700 && c < 0x7700 + KM_COUNT) {
-        if (down && km_start(&macro_vm, state.active.macros, KM_BYTES, c - 0x7700, k_uptime_get(), macro_emit, NULL))
+        if (down && km_start(&macro_vm, state.active.macros, KM_BYTES, c - 0x7700, k_uptime_get(), macro_emit, NULL)) {
+            macro_vm.step_ms = kse_macro_delay(state.active.locales);
+            ks_lighting_wake();
             k_work_reschedule(&macro_work, K_NO_WAIT);
+        }
         return 0;
     }
-    if (c == 41 && down && (macro_vm.active || macro_vm.held_count) && e.position < KS_KEYS + KS_ENCODERS + KS_COMBOS) { km_cancel(&macro_vm, macro_emit, NULL); return 0; }
+    if (c == 41 && down && (macro_vm.active || macro_vm.held_count) && e.position < KS_KEYS + KS_ENCODERS + KS_COMBOS) { km_cancel(&macro_vm, macro_emit, NULL); ks_lighting_wake(); return 0; }
 
     unsigned layer = c & 15;
     if (c >= 0x5000 && c <= 0x51ff) {
@@ -634,14 +644,15 @@ bool ks_frame(uint8_t out[KS_KEYS][3]) {
         ksl_lighting_awake(state.active.locales, k_uptime_get_32() - lighting_activity,
                            activity == ZMK_ACTIVITY_ACTIVE);
     int64_t now = k_uptime_get();
-    uint8_t locks = host_locks | ksl_extra_indicators(&locale_runtime, now);
+    uint8_t extra = ksl_extra_indicators(&locale_runtime, now) | (macro_vm.active ? KSE_INDICATOR_MACRO_PLAYING : 0u);
+    uint8_t locks = host_locks | extra;
     ks_render(&renderer, &state.active, zmk_keymap_highest_layer_active(), locks, awake,
               now, out);
     uint8_t factor=(unsigned)kse_brightness(state.active.locales,k_uptime_get_32()-lighting_activity,locale_runtime.extended.dim_soon)*kspw_factor(state.active.locales)/255;
     for(unsigned i=0;i<KS_KEYS;i++)for(unsigned j=0;j<3;j++)out[i][j]=(unsigned)out[i][j]*factor/255;
     unsigned layer=zmk_keymap_highest_layer_active();
     bool animation=!state.active.mode || (((unsigned)state.active.animation_layers[0] | (unsigned)state.active.animation_layers[1]<<8)&(1u<<layer));
-    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || ksl_dynamic_macro_recording(&locale_runtime));
+    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || extra != 0 || ksl_dynamic_macro_recording(&locale_runtime) || ksl_dynamic_macro_playing(&locale_runtime) || macro_vm.active);
     k_mutex_unlock(&state_mutex);
     return streaming;
 }
@@ -715,6 +726,7 @@ static void live_state_request(const uint8_t *in, uint8_t *out) {
     if (host_locks & 0x04u) snap.flags |= KSLS_FLAG_SCROLL_LOCK;
     if (ks_word_active()) snap.flags |= KSLS_FLAG_CAPS_WORD;
     if (ks_overlay.armed) snap.flags |= KSLS_FLAG_OVERLAY_ARMED;
+    if (macro_vm.active || ksl_dynamic_macro_playing(&locale_runtime)) snap.flags |= KSLS_FLAG_MACRO_PLAYING;
     snap.toggle_seq = ks_overlay.toggle_seq;
     snap.computer = (uint8_t)ks_locale_computer();
     bool unlocked = (op == KSLS_OP_ACTIVE) &&
@@ -824,7 +836,7 @@ static void run(void *a, void *b, void *c) {
         // Never hold the key/render lock while doing that work. Only this USB
         // thread handles name transactions; the next request waits until done.
         bool reset_ok = input[3] == 10 && !output[5];
-        if (reset_ok) settings_delete("keebart/power");
+        if (reset_ok) { settings_delete("keebart/power"); zmk_endpoints_select_transport(ZMK_TRANSPORT_USB); settings_delete("endpoints/preferred"); }
         if (input[3] == 10 && !output[5] && !ksn_reset()) output[5] = 6;
         if (reset_ok && clear_pairings && !ks_host_reset(reset_generation)) output[5] = 6;
         ksn_task();

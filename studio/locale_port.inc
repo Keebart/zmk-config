@@ -84,12 +84,15 @@ K_WORK_DELAYABLE_DEFINE(locale_work,locale_work_run);
 static void locale_schedule(void){int64_t due=ksl_deadline(&locale_runtime);if(locale_runtime.switching&&!state.pressed)due=MIN(due,k_uptime_get()+1);if(due!=INT64_MAX)k_work_reschedule(&locale_work,K_MSEC(MAX(1,due-k_uptime_get())));}
 static void locale_work_run(struct k_work *work){
     k_mutex_lock(&state_mutex,K_FOREVER);
+    bool was_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);
     locale_runtime.guarded=state.pressed!=0;
     ksl_tick(&locale_runtime,state.active.locales,k_uptime_get(),zmk_hid_get_explicit_mods(),(host_locks&2)!=0,&locale_io);
+    bool now_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);
     locale_schedule();k_mutex_unlock(&state_mutex);
+    if(was_ind!=now_ind)ks_lighting_wake();
 }
 static void repeat_cancel(void);
-static void locale_cancel(void){bool was_rec=ksl_dynamic_macro_recording(&locale_runtime);repeat_cancel();ksl_cancel(&locale_runtime,&locale_io);k_work_cancel_delayable(&locale_work);if(was_rec)ks_lighting_wake();}
+static void locale_cancel(void){bool was_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);repeat_cancel();ksl_cancel(&locale_runtime,&locale_io);k_work_cancel_delayable(&locale_work);if(was_ind)ks_lighting_wake();}
 static void locale_endpoint(void);
 static void locale_os_endpoint(bool usb);
 #if IS_ENABLED(CONFIG_ZMK_DISPLAY)
@@ -162,16 +165,16 @@ static void locale_endpoint(void){
 }
 static bool locale_event(uint16_t code,struct zmk_behavior_binding_event event,bool down){
     if(locale_replaying)return false;
-    bool was_rec=ksl_dynamic_macro_recording(&locale_runtime);
+    bool was_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);
     locale_runtime.guarded=state.pressed!=0;
     locale_layer=event.layer<16?event.layer:0;
     if(locale_bypass&&!ksl_supported(code)){
         bool handled=ksl_extended_event(&locale_runtime,state.active.locales,event.position,code,down,event.timestamp,locale_mods(NULL),(host_locks&2)!=0,&locale_io);
-        if(was_rec!=ksl_dynamic_macro_recording(&locale_runtime))ks_lighting_wake();
+        if(was_ind!=(ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime)))ks_lighting_wake();
         return handled;
     }
     bool handled=ksl_event(&locale_runtime,state.active.locales,event.position,code,down,event.timestamp,zmk_hid_get_explicit_mods(),(host_locks&2)!=0,&locale_io);
-    if(was_rec!=ksl_dynamic_macro_recording(&locale_runtime))ks_lighting_wake();
+    if(was_ind!=(ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime)))ks_lighting_wake();
     locale_schedule();return handled;
 }
 static void locale_request(const uint8_t *in,uint8_t *out){

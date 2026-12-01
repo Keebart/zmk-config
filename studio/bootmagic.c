@@ -22,17 +22,53 @@ static struct ks_bootmagic bootmagic = {
 #endif
 };
 
-static void bootmagic_usb_flags(bool *vbus, bool *host) {
+extern int __real_usb_enable(usb_dc_status_callback status_cb);
+static usb_dc_status_callback next_usb_status_cb;
+static bool usb_vbus_seen;
+static bool usb_host_seen;
+
+static void bootmagic_usb_flags_locked(bool *vbus, bool *host) {
     enum usb_dc_status_code st = zmk_usb_get_status();
-    *vbus = (st != USB_DC_DISCONNECTED && st != USB_DC_UNKNOWN);
-    *host = (st == USB_DC_CONFIGURED || st == USB_DC_RESET || zmk_usb_is_hid_ready());
+    bool zmk_vbus = (st != USB_DC_DISCONNECTED && st != USB_DC_UNKNOWN);
+    bool zmk_host = (st == USB_DC_CONFIGURED || st == USB_DC_RESET || zmk_usb_is_hid_ready());
+    *vbus = usb_vbus_seen || zmk_vbus;
+    *host = (*vbus) && (usb_host_seen || zmk_host);
+}
+
+static void bootmagic_usb_status_cb(enum usb_dc_status_code status, const uint8_t *params) {
+    if (next_usb_status_cb) {
+        next_usb_status_cb(status, params);
+    }
+    if (status == USB_DC_SOF) {
+        return;
+    }
+    unsigned int key = irq_lock();
+    if (status == USB_DC_DISCONNECTED || status == USB_DC_UNKNOWN) {
+        usb_vbus_seen = false;
+        usb_host_seen = false;
+    } else {
+        usb_vbus_seen = true;
+        if (status == USB_DC_RESET || status == USB_DC_CONFIGURED) {
+            usb_host_seen = true;
+        }
+    }
+    bool trig = ks_bootmagic_usb(&bootmagic, usb_vbus_seen, usb_vbus_seen && usb_host_seen);
+    irq_unlock(key);
+    if (trig) {
+        sys_reboot(KS_BOOTLOADER_MAGIC);
+    }
+}
+
+int __wrap_usb_enable(usb_dc_status_callback status_cb) {
+    next_usb_status_cb = status_cb;
+    return __real_usb_enable(bootmagic_usb_status_cb);
 }
 
 static int bootmagic_init(void) {
     bool vbus = false;
     bool host = false;
-    bootmagic_usb_flags(&vbus, &host);
     unsigned int key = irq_lock();
+    bootmagic_usb_flags_locked(&vbus, &host);
     bool trig = ks_bootmagic_boot_ready(&bootmagic, k_uptime_get_32(), vbus, host);
     irq_unlock(key);
     if (trig) {
@@ -58,8 +94,8 @@ static int bootmagic_event(const zmk_event_t *eh) {
     if (as_zmk_usb_conn_state_changed(eh)) {
         bool vbus = false;
         bool host = false;
-        bootmagic_usb_flags(&vbus, &host);
         unsigned int key = irq_lock();
+        bootmagic_usb_flags_locked(&vbus, &host);
         bool trig = ks_bootmagic_usb(&bootmagic, vbus, host);
         irq_unlock(key);
         if (trig) {
