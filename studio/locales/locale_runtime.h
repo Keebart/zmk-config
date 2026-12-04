@@ -24,6 +24,10 @@ struct ksl_io {
     uint8_t (*layer)(void *,unsigned); // originating layer for physical press
     // Returns true when normal Character output should proceed (false if overridden).
     bool (*override)(void *,uint16_t,uint8_t,bool);
+    // Records a logical Character press for Repeat / Alt Repeat (extra: synthetic Shift).
+    void (*note)(void *,uint16_t,uint8_t);
+    // Clears stale weak typing modifiers before direct Character/Unicode output.
+    void (*clear_weak)(void *);
 };
 struct ksl_held {
     unsigned position;
@@ -37,7 +41,7 @@ struct ksl_deferred {
     uint16_t code;
     int64_t time;
     uint8_t mods;
-    bool down, caps, tap, hold;
+    bool down, caps, tap, hold, flow;
 };
 struct ksl_character_hold { uint16_t code; uint8_t key, mods, suppress, count; };
 struct ksl_runtime {
@@ -79,6 +83,7 @@ void ksl_emit_unicode(struct ksl_runtime *,const uint8_t *,uint32_t,int64_t,cons
 bool ksl_character_press(struct ksl_runtime *,const uint8_t *,uint16_t,uint16_t,uint8_t,bool,const struct ksl_io *);
 void ksl_character_release(struct ksl_runtime *,uint16_t,const struct ksl_io *);
 uint8_t ksl_character_report_mods(const struct ksl_runtime *,uint8_t);
+void ksl_character_clear_mods(struct ksl_runtime *);
 bool ksl_dynamic_macro_recording(const struct ksl_runtime *);
 bool ksl_dynamic_macro_playing(const struct ksl_runtime *);
 uint8_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);

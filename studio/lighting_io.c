@@ -104,7 +104,7 @@ static uint8_t release_received(struct bt_conn *conn,uint8_t err,struct bt_gatt_
         const uint8_t *p=data;
         uint32_t version=(uint32_t)p[4]|((uint32_t)p[5]<<8)|((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
         atomic_set(&peer_schema,p[11]);atomic_set(&peer_version,version);
-        if(length==84 && version==KEEBART_RELEASE_ID)kdg_zmk_peer(p+12);
+        if(length==84 && keebart_bt_peer_compatible(version,p[11]))kdg_zmk_peer(p+12);
     }
     atomic_clear(&reading_release);
     k_sem_give(&lighting_wake);
@@ -228,7 +228,7 @@ static bool maintain_peer(bool streaming) {
         atomic_set(&reading_release,1);release_deadline=now+3000;release_retry=now+250;
         if (bt_gatt_read(peer,&release_read))atomic_clear(&reading_release);
     }
-    if ((uint32_t)atomic_get(&peer_version)==KEEBART_RELEASE_ID && (atomic_get(&peer_schema)&15)==8)
+    if (keebart_bt_peer_compatible((uint32_t)atomic_get(&peer_version),(uint8_t)atomic_get(&peer_schema)))
         atomic_set(&handle,atomic_get(&candidate_handle));
     return changed;
 }
@@ -315,8 +315,8 @@ static void run(void *a, void *b, void *c) {
     k_mutex_lock(&frame_mutex, K_FOREVER);
     // A frame may already have arrived during device startup.
     if (!frames.has_display){
-        ks_frames_init(&frames);extern uint8_t ks_power_factor(void);uint8_t factor=ks_power_factor();
-        for(unsigned i=0;i<KS_HALF_LEDS;i++)for(unsigned ch=0;ch<3;ch++)frames.active[i][ch]=(unsigned)frames.active[i][ch]*factor/255;
+        extern uint8_t ks_power_factor(void);
+        ks_frames_init_scaled(&frames, ks_power_factor());
     }
     k_mutex_unlock(&frame_mutex);
 #endif

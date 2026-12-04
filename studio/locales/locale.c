@@ -188,12 +188,14 @@ bool ksl_valid(const uint8_t *p){
         if((t[0]&0x30)||t[1]>1||zero(t,typing))return false;
         if(typing==16){if(t[14]||t[15])return false;}
         else {
-            if(!t[14]||t[14]>7||t[15]>15||!zero(t+28,3)||t[31]!=0xa1)return false;
+            if(!t[14]||t[14]>15||t[15]>15||t[31]!=0xa1)return false;
             if(t[14]&1){if(!rd16(t+16)||rd16(t+16)>1000||rd16(t+18)>1000||rd16(t+20)>1000||(t[15]&3)==3)return false;}
             else if(!zero(t+15,7))return false;
             if(t[14]&2){if(rd16(t+22)>1000||rd16(t+24)>1000||!t[26])return false;}
             else if(!zero(t+22,5))return false;
             if(t[27]>15||(!(t[14]&4)&&t[27]))return false;
+            if(t[14]&8){if(rd16(t+28)>30000)return false;}
+            else if(!zero(t+28,3))return false;
         }
         if(t[0]&0x40){if(!term||term>1000||((t[0]&0x80)&&!(t[0]&15)))return false;}
         else if(t[0]||term)return false;
@@ -453,6 +455,8 @@ uint16_t ksl_tap_delay(const uint8_t *p,uint16_t code){
 }
 uint16_t ksl_hold_term(const uint8_t *p){const uint8_t *t=ksl_typing(p);return ksl_typing_size(p)==32&&(t[14]&1)?rd16(t+16):200;}
 uint8_t ksl_tapping_toggle(const uint8_t *p){const uint8_t *t=ksl_typing(p);return ksl_typing_size(p)==32&&(t[14]&2)?t[26]:5;}
+uint16_t ksl_oneshot_timeout(const uint8_t *p){const uint8_t *t=ksl_typing(p);return ksl_typing_size(p)==32&&(t[14]&8)?rd16(t+28):5000;}
+uint8_t ksl_oneshot_tap_toggle(const uint8_t *p){const uint8_t *t=ksl_typing(p);return ksl_typing_size(p)==32&&(t[14]&8)?t[30]:5;}
 
 bool ksl_adds_action(const uint8_t *active,const uint8_t *staged,uint16_t target){
     unsigned active_compounds=0,staged_compounds=0;

@@ -30,7 +30,7 @@ bool ks_supported(uint16_t c) {
            (c >= 0x52e0 && c <= 0x52ef) || (c >= 0x7c77 && c <= 0x7c7a) || c == 0x7c7b ||
            (c >= 0x7c5d && c <= 0x7c5f) || (c >= 0x7f40 && c <= 0x7f5f) || (c >= 0x7840 && c <= 0x7841) || (c >= 0x7820 && c <= 0x782a) || (c >= 0x5200 && c <= 0x520f) ||
            (c >= 0x5220 && c <= 0x522f) || (c >= 0x5260 && c <= 0x526f) ||
-           (c >= 0x5280 && c <= 0x528f) || (c >= 0x7c00 && c <= 0x7c01) ||
+           (c >= 0x5280 && c <= 0x528f) || (c >= 0x52a0 && c <= 0x52bf && (c & 0x0f)) || (c >= 0x7c00 && c <= 0x7c01) ||
            (c >= 0x7e00 && c <= 0x7e04) || (c >= 0x7e10 && c <= 0x7e13) ||
            (c >= 0x7e20 && c <= 0x7e22);
 }
@@ -164,8 +164,7 @@ bool ks_config_valid(const struct ks_config *c) {
         if (!ks_supported(c->keys[i]))
             return false;
     for (unsigned i = KS_KEY_COUNT * 3; i < KS_PALETTE_SIZE; i += 4) {
-        uint8_t mask = c->palette[i];
-        if (mask && (mask > 32 || (mask & (mask - 1))))
+        if (!kse_indicator_rule_valid(c->palette[i]))
             return false;
     }
     for (unsigned i = 0; i < 64; i++) {

@@ -5,7 +5,7 @@ if(CONFIG_KEEBART_STUDIO)
   target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/word_bridge.c ${CMAKE_CURRENT_LIST_DIR}/word_engine/caps_word.c ${CMAKE_CURRENT_LIST_DIR}/word_engine/process_caps_word.c ${CMAKE_CURRENT_LIST_DIR}/word_engine/process_auto_shift.c)
   zephyr_ld_options(-Wl,--wrap=zmk_behavior_invoke_binding -Wl,--wrap=settings_load -Wl,--wrap=settings_load_subtree
                       -Wl,--wrap=settings_load_subtree_direct -Wl,--wrap=settings_save_one)
-  target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/override_valid.c ${CMAKE_CURRENT_LIST_DIR}/override_bridge.c ${CMAKE_CURRENT_LIST_DIR}/override_engine/process_key_override.c ${CMAKE_CURRENT_LIST_DIR}/override_hid.c ${CMAKE_CURRENT_LIST_DIR}/tap_dance.c ${CMAKE_CURRENT_LIST_DIR}/macro_restore.c ${CMAKE_CURRENT_LIST_DIR}/core.c ${CMAKE_CURRENT_LIST_DIR}/macro_vm.c ${CMAKE_CURRENT_LIST_DIR}/store.c ${CMAKE_CURRENT_LIST_DIR}/combo.c ${CMAKE_CURRENT_LIST_DIR}/combo_engine/process_combo.c ${CMAKE_CURRENT_LIST_DIR}/render.c ${CMAKE_CURRENT_LIST_DIR}/adapter.c)
+  target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/override_valid.c ${CMAKE_CURRENT_LIST_DIR}/override_bridge.c ${CMAKE_CURRENT_LIST_DIR}/override_engine/process_key_override.c ${CMAKE_CURRENT_LIST_DIR}/oneshot.c ${CMAKE_CURRENT_LIST_DIR}/override_hid.c ${CMAKE_CURRENT_LIST_DIR}/tap_dance.c ${CMAKE_CURRENT_LIST_DIR}/macro_restore.c ${CMAKE_CURRENT_LIST_DIR}/core.c ${CMAKE_CURRENT_LIST_DIR}/macro_vm.c ${CMAKE_CURRENT_LIST_DIR}/store.c ${CMAKE_CURRENT_LIST_DIR}/combo.c ${CMAKE_CURRENT_LIST_DIR}/combo_engine/process_combo.c ${CMAKE_CURRENT_LIST_DIR}/render.c ${CMAKE_CURRENT_LIST_DIR}/adapter.c)
 endif()
 if(CONFIG_KEEBART_STUDIO OR CONFIG_KEEBART_STUDIO_PERIPHERAL)
   add_subdirectory(compat)

@@ -17,6 +17,7 @@ extern void ks_locale_character_emit(uint16_t, uint8_t);
 extern void ks_override_prepare(void);
 extern void ks_word_begin(void);
 extern void ks_word_schedule(void);
+extern void ks_indicator_sync_state(void);
 extern void register_code16(uint16_t);
 extern void unregister_code(uint8_t);
 
@@ -35,6 +36,7 @@ bool ks_word_process(uint16_t code, bool down) {
     keyrecord_t record = {.event = {.pressed = down, .time = (uint16_t)k_uptime_get()}};
     bool pass = process_caps_word(code, &record);
     due = is_caps_word_on() ? k_uptime_get() + CAPS_WORD_IDLE_TIMEOUT : 0;
+    ks_indicator_sync_state();
     return pass;
 }
 
@@ -49,6 +51,7 @@ void ks_word_tick(void) {
     caps_word_task();
     autoshift_matrix_scan();
     if (!is_caps_word_on()) due = 0;
+    ks_indicator_sync_state();
 }
 
 int64_t ks_word_deadline(void) {
@@ -60,6 +63,7 @@ int64_t ks_word_deadline(void) {
 void ks_word_cancel(void) {
     ks_autoshift_cancel();
     caps_word_off();
+    ks_indicator_sync_state();
     if (ks_override_ready()) {
         clear_weak_mods();
         send_keyboard_report();

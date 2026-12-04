@@ -48,12 +48,15 @@ static unsigned locale_hand(void *ctx,unsigned pos){
 }
 extern bool ks_typing_character(uint16_t,bool,bool);
 extern void ks_word_cancel(void);
+extern void ks_word_begin(void);
 static bool locale_character(void *ctx,uint16_t code,bool down,bool resolved){(void)ctx;return ks_typing_character(code,down,resolved);}
 static void locale_cancel_typing(void *ctx){(void)ctx;ks_word_cancel();}
+static void locale_clear_weak(void *ctx){(void)ctx;ks_word_begin();}
 extern void ks_locale_stroke(uint8_t,bool);
 static void locale_stroke(void *ctx,uint8_t key,bool down){(void)ctx;ks_locale_stroke(key,down);}
 uint8_t ks_locale_report_mask(void){return ~ksl_character_report_mods(&locale_runtime,255);}
 uint8_t ks_locale_report_mods(uint8_t mods){return ksl_character_report_mods(&locale_runtime,mods);}
+void ks_locale_character_clear_mods(void){ksl_character_clear_mods(&locale_runtime);}
 static uint16_t locale_lookup(void *ctx,unsigned pos,uint16_t code){
     (void)ctx;if(pos>=KS_KEYS)return code;
     unsigned mapped=locale_runtime.extended.swap?kse_swap_position(state.active.locales,pos):pos;
@@ -69,11 +72,14 @@ static bool locale_override(void *ctx,uint16_t code,uint8_t layer,bool down){
     if(ks_macro_emitting()||locale_override_active)return true;
     return ks_locale_override_process(code,layer,down);
 }
+extern uint8_t get_oneshot_mods(void);
+void ks_repeat_note(uint16_t,uint8_t);
+static void locale_repeat_note(void *ctx,uint16_t code,uint8_t extra){(void)ctx;if(!locale_override_active)ks_repeat_note(code,zmk_hid_get_explicit_mods()|get_oneshot_mods()|extra);}
 static const struct ksl_io locale_io;
 static void locale_schedule(void);
 static bool locale_text(void *ctx,uint32_t c){(void)ctx;bool accepted=ksl_text(&locale_runtime,state.active.locales,c,k_uptime_get(),&locale_io);locale_schedule();return accepted;}
 static void locale_unicode(void *ctx,uint32_t c){(void)ctx;ksl_emit_unicode(&locale_runtime,state.active.locales,c,k_uptime_get(),&locale_io);locale_schedule();}
-static const struct ksl_io locale_io={.unicode=locale_unicode,.tap=locale_tap,.sequence=locale_sequence,.character=locale_character,.cancel_typing=locale_cancel_typing,.action=locale_action,.mods=locale_mods,.locks=locale_locks,.prepare=locale_prepare,.wait=locale_pause,.replay=locale_replay,.hand=locale_hand,.stroke=locale_stroke,.lookup=locale_lookup,.layer=locale_get_layer,.override=locale_override};
+static const struct ksl_io locale_io={.unicode=locale_unicode,.tap=locale_tap,.sequence=locale_sequence,.character=locale_character,.cancel_typing=locale_cancel_typing,.action=locale_action,.mods=locale_mods,.locks=locale_locks,.prepare=locale_prepare,.wait=locale_pause,.replay=locale_replay,.hand=locale_hand,.stroke=locale_stroke,.lookup=locale_lookup,.layer=locale_get_layer,.override=locale_override,.note=locale_repeat_note,.clear_weak=locale_clear_weak};
 uint16_t ks_locale_tap_delay(uint16_t code){return ksl_tap_delay(state.active.locales,ksl_binding(state.active.locales,locale_runtime.active,code));}
 unsigned ks_locale_computer(void){return locale_runtime.active;}
 bool ks_locale_character_press(uint16_t source,uint16_t code,uint8_t mods){return ksl_character_press(&locale_runtime,state.active.locales,source,code,mods,(host_locks&2)!=0,&locale_io);}
@@ -86,7 +92,7 @@ static void locale_work_run(struct k_work *work){
     k_mutex_lock(&state_mutex,K_FOREVER);
     bool was_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);
     locale_runtime.guarded=state.pressed!=0;
-    ksl_tick(&locale_runtime,state.active.locales,k_uptime_get(),zmk_hid_get_explicit_mods(),(host_locks&2)!=0,&locale_io);
+    ksl_tick(&locale_runtime,state.active.locales,k_uptime_get(),locale_mods(NULL),(host_locks&2)!=0,&locale_io);
     bool now_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);
     locale_schedule();k_mutex_unlock(&state_mutex);
     if(was_ind!=now_ind)ks_lighting_wake();
@@ -164,7 +170,7 @@ static void locale_endpoint(void){
     if(endpoint.transport==ZMK_TRANSPORT_BLE)ksl_select(&locale_runtime,state.active.locales,ksl_bluetooth(state.active.locales,endpoint.ble.profile_index,locale_runtime.active));
 }
 static bool locale_event(uint16_t code,struct zmk_behavior_binding_event event,bool down){
-    if(locale_replaying)return false;
+    if(locale_replaying&&!ksl_supported(code))return false;
     bool was_ind=ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime);
     locale_runtime.guarded=state.pressed!=0;
     locale_layer=event.layer<16?event.layer:0;
@@ -173,7 +179,7 @@ static bool locale_event(uint16_t code,struct zmk_behavior_binding_event event,b
         if(was_ind!=(ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime)))ks_lighting_wake();
         return handled;
     }
-    bool handled=ksl_event(&locale_runtime,state.active.locales,event.position,code,down,event.timestamp,zmk_hid_get_explicit_mods(),(host_locks&2)!=0,&locale_io);
+    bool handled=ksl_event(&locale_runtime,state.active.locales,event.position,code,down,event.timestamp,locale_mods(NULL),(host_locks&2)!=0,&locale_io);
     if(was_ind!=(ksl_dynamic_macro_recording(&locale_runtime)||ksl_dynamic_macro_playing(&locale_runtime)))ks_lighting_wake();
     locale_schedule();return handled;
 }
@@ -213,3 +219,5 @@ void ks_locale_override(uint16_t code,bool down){
 }
 
 #include "locales/os_port.inc"
+#define KAR_LOCALE_RECORD() state.active.locales
+#define KAR_LOCALE_COMPUTER() locale_runtime.active

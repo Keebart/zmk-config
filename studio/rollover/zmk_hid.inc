@@ -35,8 +35,9 @@ void ks_nkro_snapshot(struct ks_keyboard_packet *packet) {
         memcpy(packet->data,&keyboard_report,packet->len);
     }
 }
+extern uint8_t get_oneshot_mods(void);
 void ks_nkro_sent(int result) {
-    if (result<0 || keyboard_report.body.modifiers || explicit_modifiers || implicit_modifiers) return;
+    if (result<0 || keyboard_report.body.modifiers || explicit_modifiers || implicit_modifiers || get_oneshot_mods()) return;
     for (unsigned i=0;i<sizeof(ks_nkro_bits);i++) if(ks_nkro_bits[i])return;
     ksn_commit(&ks_rollover,true);
 }

@@ -17,6 +17,7 @@ size_t ks_frame_packet(const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence,
                        unsigned mtu, uint8_t packet[KS_FRAME_PACKET_SIZE]);
 
 void ks_frames_init(struct ks_frames *);
+void ks_frames_init_scaled(struct ks_frames *, uint8_t factor);
 void ks_frames_disconnect(struct ks_frames *);
 void ks_frames_output(const struct ks_frames *, bool awake, int64_t now,
                       uint8_t out[KS_HALF_LEDS][3]);

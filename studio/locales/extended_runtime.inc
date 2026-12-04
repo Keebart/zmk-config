@@ -59,6 +59,7 @@ static void ex_program_press(struct ksl_runtime *r,const uint8_t *p,uint16_t cod
     struct kse_runtime *e=&r->extended;
     if(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT){ex_unicode(r,p,code,now,mods,io);return;}
     if(ksl_character(code)){
+        if(io->clear_weak)io->clear_weak(io->context);
         if(io->stroke){
             if(ksl_character_press(r,p,code,code,mods,caps,io)){
                 e->program_held=code;e->program_character=true;e->program_due=now+ex_hold_ms(p,code);
@@ -236,8 +237,12 @@ static void ex_dyn_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8
     uint8_t effective=io->mods?io->mods(io->context):mods;
     if(ev.down){
         if(ev.code>=KSE_UNICODE&&ev.code<KSE_UNICODE+KSE_UNICODE_COUNT){
+            if(io->clear_weak)io->clear_weak(io->context);
+            effective=io->mods?io->mods(io->context):mods;
             ex_unicode(r,p,ev.code,now,effective,io);
         }else if(ksl_character(ev.code)){
+            if(io->clear_weak)io->clear_weak(io->context);
+            effective=io->mods?io->mods(io->context):mods;
             if(io->stroke){
                 bool prior=e->emitting;e->emitting=true;
                 bool held=ksl_character_press(r,p,ev.code,ev.code,effective,caps,io);
@@ -386,6 +391,8 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
             for(unsigned i=0;i<16;i++)if(!e->locked[i]){
                 if(!ex_edge(e,pos))return false;
                 if(ksl_character(code)){
+                    if(io->clear_weak)io->clear_weak(io->context);
+                    effective=io->mods?io->mods(io->context):mods;
                     // Composed sequences complete immediately; only a held stroke needs releasing.
                     if(ksl_character_press(r,p,code,code,effective,caps,io))e->locked[i]=code;
                 }else{e->locked[i]=code;ex_action(r,code,true,io);}
@@ -424,6 +431,9 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
         else if(typed_letter){e->capitalize=false;e->terminal=false;}
         if(upper){if(ksl_character(code)){
                 struct kse_edge *edge=ex_edge(e,pos);if(!edge)return false;
+                if(io->note)io->note(io->context,code,2);
+                if(io->clear_weak)io->clear_weak(io->context);
+                effective=io->mods?io->mods(io->context):mods;
                 uint16_t shifted=ksl_shifted_character(p,r->active,code);
                 edge->code=shifted;edge->release=ksl_character_press(r,p,shifted,shifted,effective,caps,io);
                 ex_dyn_record(r,shifted,true);

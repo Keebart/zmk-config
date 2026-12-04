@@ -233,23 +233,50 @@ static void effect(struct ks_renderer *r, const struct ks_config *c, unsigned p,
             return;
         }
     unsigned brightness = fminf(30, fmaxf(0, v));
-    hsv(hue(h), s, cie[brightness], out);
+    (void)cie;
+    hsv(hue(h), s, brightness, out);
 }
-void ks_render(struct ks_renderer *r, const struct ks_config *c, unsigned layer, uint8_t locks,
-               bool awake, int64_t now, uint8_t out[KS_KEYS][3]) {
-    memset(out, 0, KS_KEYS * 3);
-    if (!awake || layer >= KS_LAYERS)
+static void scale_rgb(const uint8_t rgb[3], uint8_t brightness, uint8_t factor, uint8_t out[3]) {
+    if (!brightness || !factor || (!rgb[0] && !rgb[1] && !rgb[2])) {
+        out[0] = out[1] = out[2] = 0;
         return;
-    unsigned brightness = c->lighting[5] > 30 ? 30 : c->lighting[5];
-    for (unsigned p = 0; p < KS_KEYS; p++) {
-        if (c->mode && !(((unsigned)c->animation_layers[0] | (unsigned)c->animation_layers[1] << 8) & (1u << layer)))
-            for (unsigned ch = 0; ch < 3; ch++)
-                out[p][ch] = c->palette[(layer * KS_KEYS + p) * 3 + ch] * brightness / 255;
-        else
-            effect(r, c, p, now, out[p]);
-        const uint8_t *rule = c->palette + KS_KEY_COUNT * 3 + (layer * KS_KEYS + p) * 4;
-        if (locks & rule[0])
-            for (unsigned ch = 0; ch < 3; ch++)
-                out[p][ch] = rule[ch + 1] * brightness / 255;
     }
+    uint32_t scale = (uint32_t)brightness * factor;
+    for (unsigned ch = 0; ch < 3; ch++)
+        out[ch] = (uint8_t)(((uint32_t)rgb[ch] * scale + 32512u) / 65025u);
+    if (!out[0] && !out[1] && !out[2]) {
+        uint8_t peak = rgb[0];
+        if (rgb[1] > peak)
+            peak = rgb[1];
+        if (rgb[2] > peak)
+            peak = rgb[2];
+        for (unsigned ch = 0; ch < 3; ch++)
+            out[ch] = rgb[ch] == peak ? 1u : 0u;
+    }
+}
+void ks_render_scaled(struct ks_renderer *r, const struct ks_config *c, unsigned layer,
+                      uint16_t locks, bool awake, int64_t now, uint8_t factor,
+                      uint8_t out[KS_KEYS][3]) {
+    memset(out, 0, KS_KEYS * 3);
+    if (!awake || !factor || layer >= KS_LAYERS)
+        return;
+    uint8_t brightness = c->lighting[5] > 30 ? 30 : c->lighting[5];
+    bool per_key = c->mode && !(((unsigned)c->animation_layers[0] | (unsigned)c->animation_layers[1] << 8) & (1u << layer));
+    for (unsigned p = 0; p < KS_KEYS; p++) {
+        if (per_key)
+            scale_rgb(c->palette + (layer * KS_KEYS + p) * 3, brightness, factor, out[p]);
+        else {
+            effect(r, c, p, now, out[p]);
+            if (factor != 255)
+                for (unsigned ch = 0; ch < 3; ch++)
+                    out[p][ch] = (uint8_t)(((uint16_t)out[p][ch] * factor + 127u) / 255u);
+        }
+        const uint8_t *rule = c->palette + KS_KEY_COUNT * 3 + (layer * KS_KEYS + p) * 4;
+        if (locks & kse_indicator_rule_bit(rule[0]))
+            scale_rgb(rule + 1, brightness, factor, out[p]);
+    }
+}
+void ks_render(struct ks_renderer *r, const struct ks_config *c, unsigned layer, uint16_t locks,
+               bool awake, int64_t now, uint8_t out[KS_KEYS][3]) {
+    ks_render_scaled(r, c, layer, locks, awake, now, 255, out);
 }

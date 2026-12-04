@@ -46,14 +46,29 @@ size_t ks_frame_packet(const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence,
     return 4 + count * 3;
 }
 
-void ks_frames_init(struct ks_frames *s) {
+void ks_frames_init_scaled(struct ks_frames *s, uint8_t factor) {
     memset(s, 0, sizeof(*s));
     s->has_display = true;
-    for (unsigned i = 0; i < KS_HALF_LEDS; i++) {
-        s->active[i][0] = KS_DEFAULT_RED * KS_DEFAULT_BRIGHTNESS / 255;
-        s->active[i][1] = KS_DEFAULT_GREEN * KS_DEFAULT_BRIGHTNESS / 255;
-        s->active[i][2] = KS_DEFAULT_BLUE * KS_DEFAULT_BRIGHTNESS / 255;
+    uint8_t rgb[3] = {KS_DEFAULT_RED, KS_DEFAULT_GREEN, KS_DEFAULT_BLUE};
+    uint8_t peak = rgb[0];
+    if (rgb[1] > peak)
+        peak = rgb[1];
+    if (rgb[2] > peak)
+        peak = rgb[2];
+    uint8_t scaled[3] = {0, 0, 0};
+    if (factor && peak) {
+        uint32_t scale = (uint32_t)KS_DEFAULT_BRIGHTNESS * factor;
+        for (unsigned ch = 0; ch < 3; ch++)
+            scaled[ch] = (uint8_t)(((uint32_t)rgb[ch] * scale + 32512u) / 65025u);
+        if (!scaled[0] && !scaled[1] && !scaled[2])
+            for (unsigned ch = 0; ch < 3; ch++)
+                scaled[ch] = rgb[ch] == peak ? 1u : 0u;
     }
+    for (unsigned i = 0; i < KS_HALF_LEDS; i++)
+        memcpy(s->active[i], scaled, 3);
+}
+void ks_frames_init(struct ks_frames *s) {
+    ks_frames_init_scaled(s, 255);
 }
 void ks_frames_disconnect(struct ks_frames *s) {
     // Drop partial packets and sequence history, preserving the last complete

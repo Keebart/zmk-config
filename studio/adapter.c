@@ -3,9 +3,14 @@
 #include "consumer_keys.h"
 #define DT_DRV_COMPAT keebart_studio_key
 #include "core.h"
+#include "oneshot.h"
+extern void ks_oneshot_handle(unsigned, uint16_t, bool, int64_t);
+extern void ks_oneshot_before(uint16_t, bool);
+extern uint8_t get_oneshot_mods(void);
 extern void ks_lighting_wake(void);
 extern void ks_led_test_set(uint8_t);
 extern bool ks_word_active(void);
+extern uint8_t ks_oneshot_indicator_mods(void);
 #include "live_state/live_state.h"
 extern void kdg_zmk_handle(const uint8_t[32], uint8_t[32]);
 extern bool ks_host_reset(uint32_t);
@@ -486,6 +491,8 @@ static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
     c=ksl_binding(state.active.locales,locale_runtime.active,c);
     if(c==KS_RESET_KEY)return 0;
     if(locale_event(c,e,down))return 0;
+    if(!locale_replaying)ks_oneshot_before(c,down);
+    if(ks_oneshot_is_code(c)){ks_oneshot_handle(e.position,c,down,e.timestamp);return 0;}
     if(down&&!locale_replaying)ks_word_begin();
     if(c==0x7c73){if(ks_macro_emitting()||ks_locale_override_process(c,e.layer<16?e.layer:0,down))ks_word_action(c,down);return 0;}
     if(c==0x7780||c==0x7781||c==0x7784||c==0x7786){if(down){atomic_set(&pending_output,c==0x7786?2:c==0x7781?3:1);k_work_submit(&output_work);}return 0;}
@@ -644,15 +651,16 @@ bool ks_frame(uint8_t out[KS_KEYS][3]) {
         ksl_lighting_awake(state.active.locales, k_uptime_get_32() - lighting_activity,
                            activity == ZMK_ACTIVITY_ACTIVE);
     int64_t now = k_uptime_get();
-    uint8_t extra = ksl_extra_indicators(&locale_runtime, now) | (macro_vm.active ? KSE_INDICATOR_MACRO_PLAYING : 0u);
-    uint8_t locks = host_locks | extra;
-    ks_render(&renderer, &state.active, zmk_keymap_highest_layer_active(), locks, awake,
-              now, out);
+    uint16_t extra = (uint16_t)ksl_extra_indicators(&locale_runtime, now) |
+                     (macro_vm.active ? KSE_INDICATOR_MACRO_PLAYING : 0u) |
+                     kse_status_indicators(ks_word_active(), ks_oneshot_indicator_mods());
+    uint16_t locks = (uint16_t)host_locks | extra;
     uint8_t factor=(unsigned)kse_brightness(state.active.locales,k_uptime_get_32()-lighting_activity,locale_runtime.extended.dim_soon)*kspw_factor(state.active.locales)/255;
-    for(unsigned i=0;i<KS_KEYS;i++)for(unsigned j=0;j<3;j++)out[i][j]=(unsigned)out[i][j]*factor/255;
+    ks_render_scaled(&renderer, &state.active, zmk_keymap_highest_layer_active(), locks, awake,
+                     now, factor, out);
     unsigned layer=zmk_keymap_highest_layer_active();
     bool animation=!state.active.mode || (((unsigned)state.active.animation_layers[0] | (unsigned)state.active.animation_layers[1]<<8)&(1u<<layer));
-    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || extra != 0 || ksl_dynamic_macro_recording(&locale_runtime) || ksl_dynamic_macro_playing(&locale_runtime) || macro_vm.active);
+    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || (extra & (KSE_INDICATOR_MACRO_RECORDING | KSE_INDICATOR_MACRO_PLAYING)) != 0 || ksl_dynamic_macro_recording(&locale_runtime) || ksl_dynamic_macro_playing(&locale_runtime) || macro_vm.active);
     k_mutex_unlock(&state_mutex);
     return streaming;
 }
@@ -720,7 +728,7 @@ static void live_state_request(const uint8_t *in, uint8_t *out) {
     snap.active_layer = (uint8_t)zmk_keymap_highest_layer_active();
     snap.default_layer = base_layer;
     snap.layer_mask = mask;
-    snap.modifiers = (uint8_t)zmk_hid_get_explicit_mods();
+    snap.modifiers = (uint8_t)(zmk_hid_get_explicit_mods() | get_oneshot_mods());
     if (host_locks & 0x02u) snap.flags |= KSLS_FLAG_CAPS_LOCK;
     if (host_locks & 0x01u) snap.flags |= KSLS_FLAG_NUM_LOCK;
     if (host_locks & 0x04u) snap.flags |= KSLS_FLAG_SCROLL_LOCK;

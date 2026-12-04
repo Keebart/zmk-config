@@ -81,6 +81,8 @@ unsigned ksl_typing_size(const uint8_t *p);
 uint16_t ksl_tap_delay(const uint8_t *p,uint16_t code);
 uint16_t ksl_hold_term(const uint8_t *p);
 uint8_t ksl_tapping_toggle(const uint8_t *p);
+uint16_t ksl_oneshot_timeout(const uint8_t *p);
+uint8_t ksl_oneshot_tap_toggle(const uint8_t *p);
 
 /* KSL3 packs only configured computer columns; legacy EEPROM offsets stay fixed. */
 unsigned ksl_compound_at(unsigned);

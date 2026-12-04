@@ -40,6 +40,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 extern void ks_display_layer_name(unsigned layer, char *out, size_t size);
 extern bool ks_display_last_key(char *out, size_t size);
 extern bool is_caps_word_on(void);
+extern uint8_t get_oneshot_mods(void);
 extern bool ks_power_display_dark(void);
 
 #define KSM_PHYS_W 160
@@ -382,7 +383,7 @@ static void studio_input_work_fn(struct k_work *work) {
     if (ks_display_last_key(text, sizeof(text))) {
         copy_ascii_bounded(studio_state.last_key, sizeof(studio_state.last_key), text);
     }
-    studio_state.mods = pack_mods(zmk_hid_get_explicit_mods());
+    studio_state.mods = pack_mods(zmk_hid_get_explicit_mods() | get_oneshot_mods());
     studio_state.locks = read_locks();
     studio_mip_flush();
 }
@@ -418,7 +419,7 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     refresh_peripheral_battery();
     refresh_output_fields();
     refresh_layer_fields();
-    studio_state.mods = pack_mods(zmk_hid_get_explicit_mods());
+    studio_state.mods = pack_mods(zmk_hid_get_explicit_mods() | get_oneshot_mods());
     studio_state.locks = read_locks();
 
     widget->obj = lv_obj_create(parent);
