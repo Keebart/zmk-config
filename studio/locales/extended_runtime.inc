@@ -23,7 +23,7 @@ static void ex_unicode_value(struct ksl_runtime *r,const uint8_t *p,uint32_t c,u
     uint8_t locks=io->locks?io->locks(io->context):1;
     if((mode==0||mode==2)&&(locks&2))ex_unicode_add(e,57,0);
     if(mode==1&&!(locks&1))ex_unicode_add(e,83,0);
-    if(mode==0){ex_text(r,p,'u',3);ex_hex(r,p,c,c>0xffff?6:4,0,mode);ex_unicode_add(e,40,0);}
+    if(mode==0){ex_text(r,p,'u',3);ex_hex(r,p,c,c>0xffff?6:4,0,mode);ex_unicode_add(e,44,0);}
     else if(mode==1){ex_unicode_add(e,87,4);ex_hex(r,p,c,4,4,mode);ex_unicode_add(e,0,0);}
     else if(mode==2){ex_unicode_add(e,0,64);ex_unicode_add(e,0,0);ex_text(r,p,'u',0);ex_hex(r,p,c,c>0xffff?6:4,0,mode);ex_unicode_add(e,40,0);}
     else {if(c>0xffff){c-=0x10000;ex_hex(r,p,0xd800+(c>>10),4,4,mode);ex_hex(r,p,0xdc00+(c&1023),4,4,mode);}else ex_hex(r,p,c,4,4,mode);ex_unicode_add(e,0,0);}

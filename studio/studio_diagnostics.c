@@ -36,11 +36,11 @@ bool kdg_zmk_read(uint32_t index,uint8_t out[24]){uint32_t now=k_uptime_get_32()
  * read. No new periodic radio traffic; central retains it after disconnection. */
 void kdg_zmk_summary(uint8_t out[72]){unsigned key=irq_lock();kdg_read(&recorder,KDG_BOOT_INDEX,0,out);kdg_read(&recorder,KDG_FATAL_INDEX,0,out+24);kdg_read(&recorder,recorder.latest,0,out+48);irq_unlock(key);}
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
-static uint8_t peer[72];static bool peer_valid;
-void kdg_zmk_peer(const uint8_t in[72]){unsigned key=irq_lock();memcpy(peer,in,72);peer_valid=true;irq_unlock(key);}
+static uint8_t peer[72];static uint32_t peer_release;static bool peer_valid;
+void kdg_zmk_peer(uint32_t release,const uint8_t in[72]){unsigned key=irq_lock();memcpy(peer,in,72);peer_release=release;peer_valid=true;irq_unlock(key);}
 static bool peer_read(uint32_t index,uint8_t out[24]){
     unsigned key=irq_lock();bool ok=peer_valid;memset(out,0,24);
-    if(ok){if(!index){memcpy(out,"KDG1",4);kdg_u32(out+4,KEEBART_RELEASE_ID);kdg_u32(out+8,kdg_get(peer+4));kdg_u32(out+12,kdg_get(peer+48));out[16]=2;out[17]=1;out[18]=2;out[19]=1;}
+    if(ok){if(!index){memcpy(out,"KDG1",4);kdg_u32(out+4,peer_release);kdg_u32(out+8,kdg_get(peer+4));kdg_u32(out+12,kdg_get(peer+48));out[16]=2;out[17]=1;out[18]=2;out[19]=1;}
     else{const uint8_t *e=index==KDG_BOOT_INDEX?peer:index==KDG_FATAL_INDEX?peer+24:peer+48;ok=kdg_get(e)!=0&&(index>=KDG_BOOT_INDEX||kdg_get(e)==index);if(ok)memcpy(out,e,24);}}
     irq_unlock(key);return ok;
 }

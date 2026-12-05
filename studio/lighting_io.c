@@ -2,7 +2,7 @@
 #include "diagnostics/diagnostics.h"
 extern void kdg_zmk_add(uint32_t,uint32_t,uint32_t);
 extern void kdg_zmk_summary(uint8_t out[72]);
-extern void kdg_zmk_peer(const uint8_t in[72]);
+extern void kdg_zmk_peer(uint32_t release,const uint8_t in[72]);
 #include "runtime.h"
 #include "render.h"
 #include "frames.h"
@@ -104,7 +104,7 @@ static uint8_t release_received(struct bt_conn *conn,uint8_t err,struct bt_gatt_
         const uint8_t *p=data;
         uint32_t version=(uint32_t)p[4]|((uint32_t)p[5]<<8)|((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
         atomic_set(&peer_schema,p[11]);atomic_set(&peer_version,version);
-        if(length==84 && keebart_bt_peer_compatible(version,p[11]))kdg_zmk_peer(p+12);
+        if(length==84 && keebart_bt_peer_compatible(version,p[11]))kdg_zmk_peer(version,p+12);
     }
     atomic_clear(&reading_release);
     k_sem_give(&lighting_wake);
