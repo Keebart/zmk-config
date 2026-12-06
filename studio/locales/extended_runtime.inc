@@ -88,6 +88,13 @@ static uint16_t ex_leader_canonical(const uint8_t *p,unsigned active,uint16_t c)
     }
     return c;
 }
+static void ex_leader_set_feedback(struct kse_runtime *e,uint8_t result,uint8_t index,int64_t now){
+    e->leader_result=result;e->leader_result_index=index;
+    e->leader_feedback_start=now;e->leader_feedback_due=now+KSE_LEADER_FEEDBACK_MS;
+}
+static void ex_leader_clear_feedback(struct kse_runtime *e){
+    e->leader_result=KSE_LEADER_RESULT_NONE;e->leader_result_index=0;e->leader_feedback_start=0;e->leader_feedback_due=0;
+}
 static void ex_leader_end(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     struct kse_runtime *e=&r->extended;const uint8_t *v=kse_options(p);e->leader=false;
     bool strict=(v[1]&8)!=0;
@@ -103,6 +110,7 @@ static void ex_leader_end(struct ksl_runtime *r,const uint8_t *p,int64_t now,uin
                 else same&=ex_leader_canonical(p,r->active,expected)==ex_leader_canonical(p,r->active,actual);
             }
             if(same){
+                ex_leader_set_feedback(e,KSE_LEADER_RESULT_MATCHED,(uint8_t)i,now);
                 ex_program_release(r,io);
                 if(l[1]){e->program_active=true;e->program_at=kse_program(v,i);e->program_steps=l[1];e->text_remaining=0;e->program_due=now;}
                 else {
@@ -116,6 +124,7 @@ static void ex_leader_end(struct ksl_runtime *r,const uint8_t *p,int64_t now,uin
         }
     }
     e->leader_count=0;
+    ex_leader_set_feedback(e,KSE_LEADER_RESULT_FAILED,0,now);
 }
 /* One edge per tick; delays never block input, split transport or lighting.
  * No macro slot, macro buffer, recursion, or persistent held keys are involved. */
@@ -277,14 +286,62 @@ static void ex_dyn_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8
 }
 bool ksl_dynamic_macro_recording(const struct ksl_runtime *r){return r->extended.dyn_recording!=0;}
 bool ksl_dynamic_macro_playing(const struct ksl_runtime *r){return r->extended.dyn_playing!=0;}
-uint8_t ksl_extra_indicators(const struct ksl_runtime *r,int64_t now){
-    uint8_t mask=0;
+bool ksl_leader_live(const struct ksl_runtime *r,const uint8_t *p,uint8_t *count_out,uint32_t *match_mask_out){
+    if(count_out)*count_out=0;
+    if(match_mask_out)*match_mask_out=0;
+    if(!r||!r->extended.leader)return false;
+    const struct kse_runtime *e=&r->extended;
+    uint8_t count=e->leader_count<=5u?e->leader_count:5u;
+    if(count_out)*count_out=count;
+    if(!p||!match_mask_out)return true;
+    const uint8_t *v=kse_options(p);
+    bool strict=(v[1]&8u)!=0;
+    uint32_t mask=0;
+    const uint8_t *l=v+32+v[2]*8;
+    unsigned total=v[3]>32u?32u:v[3];
+    for(unsigned i=0;i<total;i++,l+=14){
+        if(l[0]==0||l[0]<count)continue;
+        bool same_tap=true,same_canon=!strict;
+        for(unsigned j=0;j<count;j++){
+            uint16_t expected=ex16(l+2+j*2),actual=e->leader_keys[j];
+            if(strict)same_tap&=expected==actual;
+            else{
+                same_tap&=kse_leader_tap(p,expected)==actual;
+                same_canon&=ex_leader_canonical(p,r->active,expected)==ex_leader_canonical(p,r->active,actual);
+            }
+        }
+        if(same_tap||same_canon)mask|=(1u<<i);
+    }
+    *match_mask_out=mask;
+    return true;
+}
+uint8_t ksl_leader_feedback(const struct ksl_runtime *r,int64_t now,uint8_t *matched_index_out){
+    if(matched_index_out)*matched_index_out=0;
+    if(!r||r->extended.leader||!r->extended.leader_result||now>=r->extended.leader_feedback_due)return KSE_LEADER_RESULT_NONE;
+    if(matched_index_out&&r->extended.leader_result==KSE_LEADER_RESULT_MATCHED)*matched_index_out=r->extended.leader_result_index;
+    return r->extended.leader_result;
+}
+uint16_t ksl_extra_indicators(const struct ksl_runtime *r,int64_t now){
+    uint16_t mask=0;
     if(r->extended.dyn_recording){
         int64_t elapsed=now>=r->extended.dyn_rec_start?now-r->extended.dyn_rec_start:0;
         if(((elapsed/KSE_DYN_BLINK_MS)&1)==0)mask|=KSE_INDICATOR_MACRO_RECORDING;
     }
     if(r->extended.dyn_playing)mask|=KSE_INDICATOR_MACRO_PLAYING;
+    if(r->extended.leader)mask|=KSE_INDICATOR_LEADER_ACTIVE;
+    else if(r->extended.leader_result&&now<r->extended.leader_feedback_due){
+        if(r->extended.leader_result==KSE_LEADER_RESULT_MATCHED)mask|=KSE_INDICATOR_LEADER_SUCCESS;
+        else if(r->extended.leader_result==KSE_LEADER_RESULT_FAILED){
+            int64_t elapsed=now>=r->extended.leader_feedback_start?now-r->extended.leader_feedback_start:0;
+            if(((elapsed/KSE_LEADER_BLINK_MS)&1)==0)mask|=KSE_INDICATOR_LEADER_FAIL;
+        }
+    }
     return mask;
+}
+bool ksl_extended_has_edge(const struct ksl_runtime *r,unsigned pos){
+    if(!r)return false;
+    for(unsigned i=0;i<32;i++)if(r->extended.edges[i].used&&r->extended.edges[i].pos==pos)return true;
+    return false;
 }
 // Pair transformed presses with their original source, including held Characters.
 static bool ex_release(struct ksl_runtime *r,unsigned pos,const struct ksl_io *io){
@@ -304,6 +361,14 @@ static void ex_unlock_key(struct ksl_runtime *r,uint16_t code,const struct ksl_i
     else ex_action(r,code,false,io);
 }
 static unsigned ex_shift(uint16_t code){return code==0xe1||code==0x0200?1:code==0xe5||code==0x1200?2:0;}
+static bool ex_layer_hold(uint16_t code){return (code>=0x5200&&code<=0x52cf)||(code>=0x5000&&code<=0x51ff);}
+static bool ex_leader_allow_hold(const struct ksl_runtime *r,const uint8_t *p,uint16_t code){
+    if(code>=KSL_COMPOUND&&code<KSL_COMPOUND+p[6]){
+        uint16_t h=ksl_compound(p,code,1);
+        return ex_shift(h)!=0||ex_layer_hold(h);
+    }
+    return ksl_managed_layer_tap(r,code);
+}
 static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t code,bool down,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     struct kse_runtime *e=&r->extended;const uint8_t *v=kse_options(p);if(e->emitting)return false;
     unsigned shift=ex_shift(code);
@@ -365,7 +430,7 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
         else if(down){e->swap=code==KSE_SWAP?!e->swap:code!=0x56f4;e->swap_once=code==0x56f6;}
         return true;
     }
-    if(code==KSE_LEADER){if(down){ex_program_release(r,io);e->program_active=false;e->program_steps=0;e->text_remaining=0;e->leader=true;e->leader_count=0;e->leader_due=now+ex16(v+16);}return true;}
+    if(code==KSE_LEADER){if(down){ex_program_release(r,io);e->program_active=false;e->program_steps=0;e->text_remaining=0;ex_leader_clear_feedback(e);e->leader=true;e->leader_count=0;e->leader_due=now+ex16(v+16);}return true;}
     // Count logical Shift presses, not just HID bits: both home-row keys may
     // intentionally use Left Shift. Caps Word itself clears those HID bits.
     if(down&&shift&&e->shifts[shift-1]<255)e->shifts[shift-1]++;
@@ -373,12 +438,14 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
     if(!down){ex_dyn_record(r,code,false);return false;}
     uint8_t effective=io->mods?io->mods(io->context):mods;
     if(e->leader){
+        if(!(v[1]&8)&&ex_leader_allow_hold(r,p,code))return false;
         uint16_t tap=kse_leader_tap(p,code);
-        if(tap==41){e->leader=false;e->leader_count=0;ex_edge(e,pos);return true;}
+        if(tap==41){e->leader=false;e->leader_count=0;ex_leader_set_feedback(e,KSE_LEADER_RESULT_CANCELLED,0,now);ex_edge(e,pos);return true;}
         if(((tap>=4&&tap<=0xdf)||(tap>=0x104&&tap<=0x1fff)||ksl_character(tap))&&e->leader_count<5){if(!(v[1]&8)&&(effective&0x22)){
             if(ksl_character(tap))tap=ksl_shifted_character(p,r->active,tap);
             else if(tap<0x2000)tap|=(tap&0x1000)?0x1200:0x0200;
         }e->leader_keys[e->leader_count++]=(v[1]&8)?code:tap;ex_edge(e,pos);if(v[1]&4)e->leader_due=now+ex16(v+16);if(e->leader_count==5)ex_leader_end(r,p,now,effective,caps,io);return true;}
+        if((v[1]&4)&&(shift||ex_layer_hold(code)))e->leader_due=now+ex16(v+16);
     }
     if(code>=KSL_COMPOUND&&code<KSL_COMPOUND+KSL_ACTIONS)return false;
     if((code>=4&&code<=0x1fff)||ksl_character(code)){
@@ -446,7 +513,8 @@ static bool ex_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_
 }
 static void ex_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     struct kse_runtime *e=&r->extended;if(!e->shifts[0]&&!e->shifts[1]&&!(mods&0x22))e->both_shifts=false;
-    if(e->leader&&now>=e->leader_due)ex_leader_end(r,p,now,io->mods?io->mods(io->context):mods,caps,io);
+    if(e->leader_result&&now>=e->leader_feedback_due)ex_leader_clear_feedback(e);
+    if(e->leader&&now>=e->leader_due&&!pending(r)&&!r->deferred_count)ex_leader_end(r,p,now,io->mods?io->mods(io->context):mods,caps,io);
     ex_program_tick(r,p,now,io);
     ex_dyn_tick(r,p,now,mods,caps,io);
     if(e->unicode_count&&now>=e->unicode_due){

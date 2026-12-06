@@ -10,6 +10,7 @@ extern uint8_t get_oneshot_mods(void);
 extern void ks_lighting_wake(void);
 extern void ks_led_test_set(uint8_t);
 extern bool ks_word_active(void);
+extern bool key_override_is_enabled(void);
 extern uint8_t ks_oneshot_indicator_mods(void);
 #include "live_state/live_state.h"
 extern void kdg_zmk_handle(const uint8_t[32], uint8_t[32]);
@@ -660,7 +661,7 @@ bool ks_frame(uint8_t out[KS_KEYS][3]) {
                      now, factor, out);
     unsigned layer=zmk_keymap_highest_layer_active();
     bool animation=!state.active.mode || (((unsigned)state.active.animation_layers[0] | (unsigned)state.active.animation_layers[1]<<8)&(1u<<layer));
-    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || (extra & (KSE_INDICATOR_MACRO_RECORDING | KSE_INDICATOR_MACRO_PLAYING)) != 0 || ksl_dynamic_macro_recording(&locale_runtime) || ksl_dynamic_macro_playing(&locale_runtime) || macro_vm.active);
+    bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || (extra & (KSE_INDICATOR_MACRO_RECORDING | KSE_INDICATOR_MACRO_PLAYING | KSE_INDICATOR_LEADER_ACTIVE | KSE_INDICATOR_LEADER_SUCCESS | KSE_INDICATOR_LEADER_FAIL)) != 0 || ksl_dynamic_macro_recording(&locale_runtime) || ksl_dynamic_macro_playing(&locale_runtime) || ksl_leader_feedback(&locale_runtime, now, NULL) != 0 || macro_vm.active);
     k_mutex_unlock(&state_mutex);
     return streaming;
 }
@@ -735,6 +736,8 @@ static void live_state_request(const uint8_t *in, uint8_t *out) {
     if (ks_word_active()) snap.flags |= KSLS_FLAG_CAPS_WORD;
     if (ks_overlay.armed) snap.flags |= KSLS_FLAG_OVERLAY_ARMED;
     if (macro_vm.active || ksl_dynamic_macro_playing(&locale_runtime)) snap.flags |= KSLS_FLAG_MACRO_PLAYING;
+    if (ksl_dynamic_macro_recording(&locale_runtime)) snap.flags2 |= KSLS_FLAG2_MACRO_RECORDING;
+    if (!key_override_is_enabled()) snap.flags2 |= KSLS_FLAG2_KEY_OVERRIDES_OFF;
     snap.toggle_seq = ks_overlay.toggle_seq;
     snap.computer = (uint8_t)ks_locale_computer();
     bool unlocked = (op == KSLS_OP_ACTIVE) &&
@@ -743,6 +746,13 @@ static void live_state_request(const uint8_t *in, uint8_t *out) {
         snap.matrix_len = (uint8_t)((KS_KEYS + 7u) / 8u);
         for (unsigned i = 0; i < snap.matrix_len; i++) {
             snap.matrix[i] = (uint8_t)(state.pressed >> (8u * i));
+        }
+        snap.leader_active = ksl_leader_live(&locale_runtime, state.active.locales,
+                                             &snap.leader_count, &snap.leader_match_mask);
+        if (!snap.leader_active) {
+            snap.leader_result = ksl_leader_feedback(&locale_runtime, k_uptime_get(), &snap.leader_result_index);
+            snap.last_repeat_code = repeat_state.last;
+            snap.last_repeat_mods = repeat_state.mods;
         }
     }
     out[5] = 0;

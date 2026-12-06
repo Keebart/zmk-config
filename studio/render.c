@@ -272,7 +272,21 @@ void ks_render_scaled(struct ks_renderer *r, const struct ks_config *c, unsigned
                     out[p][ch] = (uint8_t)(((uint16_t)out[p][ch] * factor + 127u) / 255u);
         }
         const uint8_t *rule = c->palette + KS_KEY_COUNT * 3 + (layer * KS_KEYS + p) * 4;
-        if (locks & kse_indicator_rule_bit(rule[0]))
+        if (rule[0] == KSE_RULE_LEADER_STATUS) {
+            uint8_t peak = rule[1];
+            if (rule[2] > peak) peak = rule[2];
+            if (rule[3] > peak) peak = rule[3];
+            if (!peak) peak = 255u;
+            if (locks & KSE_INDICATOR_LEADER_SUCCESS) {
+                const uint8_t ok[3] = {0u, peak, 0u};
+                scale_rgb(ok, brightness, factor, out[p]);
+            } else if (locks & KSE_INDICATOR_LEADER_FAIL) {
+                const uint8_t fail[3] = {peak, 0u, 0u};
+                scale_rgb(fail, brightness, factor, out[p]);
+            } else if (locks & KSE_INDICATOR_LEADER_ACTIVE) {
+                scale_rgb(rule + 1, brightness, factor, out[p]);
+            }
+        } else if (locks & kse_indicator_rule_bit(rule[0]))
             scale_rgb(rule + 1, brightness, factor, out[p]);
     }
 }

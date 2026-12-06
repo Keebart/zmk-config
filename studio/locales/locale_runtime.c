@@ -5,6 +5,7 @@ static void tap_pause(const uint8_t *p,uint16_t code,const struct ksl_io *io){
     if(io->wait)io->wait(io->context,ksl_tap_delay(p,code));
     else if(io->pause)io->pause(io->context);
 }
+static struct ksl_held *pending(struct ksl_runtime *);
 #include "extended_runtime.inc"
 // Only momentary holds participate. Toggle/default/one-shot state cannot
 // accidentally activate a combined layer. Both ports execute these same edges.
@@ -134,6 +135,10 @@ static void output(struct ksl_runtime *r,const uint8_t *p,unsigned active,uint8_
         ex_dyn_record(r,code,false);return;
     }
     if(!ksl_character(code)){
+        if(io->mods)mods=io->mods(io->context);
+        if(r->extended.leader&&ex_event(r,p,0x30000U+code,code,true,now,mods,caps,io)){
+            ex_event(r,p,0x30000U+code,code,false,now,mods,caps,io);return;
+        }
         action_on(r,layer,code,true,io);
         tap_pause(p,code,io);
         action_on(r,layer,code,false,io);return;
@@ -144,7 +149,7 @@ static void output(struct ksl_runtime *r,const uint8_t *p,unsigned active,uint8_
 }
 static bool busy(const struct ksl_runtime *r){if(r->guarded||r->deferred_count||r->extended.unicode_count||r->extended.leader||r->extended.program_active||r->extended.dyn_playing)return true;for(unsigned i=0;i<KSL_HELD;i++)if(r->held[i].used)return true;return false;}
 static void switch_ready(struct ksl_runtime *r){if(r->switching&&!busy(r)){r->active=r->requested;r->switching=false;}}
-int64_t ksl_deadline(const struct ksl_runtime *r){int64_t due=INT64_MAX;if(r->extended.unicode_count)due=r->extended.unicode_due;if(!r->extended.unicode_count&&r->extended.program_active&&r->extended.program_due<due)due=r->extended.program_due;if(!r->extended.unicode_count&&r->extended.dyn_playing&&r->extended.dyn_due<due)due=r->extended.dyn_due;if(r->extended.leader&&r->extended.leader_due<due)due=r->extended.leader_due;for(unsigned i=0;i<KSL_HELD;i++)if(r->held[i].used&&r->held[i].due<due)due=r->held[i].due;return due;}
+int64_t ksl_deadline(const struct ksl_runtime *r){int64_t due=INT64_MAX;if(r->extended.unicode_count)due=r->extended.unicode_due;if(!r->extended.unicode_count&&r->extended.program_active&&r->extended.program_due<due)due=r->extended.program_due;if(!r->extended.unicode_count&&r->extended.dyn_playing&&r->extended.dyn_due<due)due=r->extended.dyn_due;if(r->extended.leader&&r->extended.leader_due<due)due=r->extended.leader_due;if(r->extended.leader_result&&r->extended.leader_feedback_due<due)due=r->extended.leader_feedback_due;for(unsigned i=0;i<KSL_HELD;i++)if(r->held[i].used&&r->held[i].due<due)due=r->held[i].due;return due;}
 static void runtime_configure(struct ksl_runtime *r,const uint8_t *p){
     const uint8_t *options=kse_options(p);
     r->active=p[5];
@@ -197,6 +202,7 @@ static void hold_start(struct ksl_runtime *r,struct ksl_held *h,const uint8_t *p
     // subsequent home-row modifier pressed while this hold is active.
     r->last_press_valid=false;
     for(unsigned k=0;k<r->deferred_count;k++)r->deferred[k].flow=false;
+    if(r->extended.leader&&(kse_options(p)[1]&4)&&(ex_shift(h->hold)||ex_layer_hold(h->hold)))r->extended.leader_due=now+ex16(kse_options(p)+16);
     if(ksl_character(h->hold)){if(!character(r,p,r->active,h->layer,h->hold,true,true,false,now,mods,caps,io))h->due=now+500;}
     else if(ksl_shortcut(h->hold)){h->output=ksl_shortcut_code(p,r->active,h->hold);if(h->output){ex_dyn_record(r,h->hold,true);ex_action(r,h->output,true,io);}}
     else if(h->hold>=KSL_SELECT&&h->hold<=KSL_PREVIOUS){if(p[4])ksl_select(r,p,h->hold==KSL_NEXT?(r->active+1)%p[4]:h->hold==KSL_PREVIOUS?(r->active+p[4]-1)%p[4]:h->hold-KSL_SELECT);}
@@ -216,13 +222,16 @@ static void tap_start(struct ksl_runtime *r,struct ksl_held *h,const uint8_t *p,
     else if(h->tap>=KSL_SELECT&&h->tap<=KSL_PREVIOUS){
         if(p[4])ksl_select(r,p,h->tap==KSL_NEXT?(r->active+1)%p[4]:h->tap==KSL_PREVIOUS?(r->active+p[4]-1)%p[4]:h->tap-KSL_SELECT);
     }else if(managed_layer(r,h->tap))layer_sync(r,io);
-    else action_on(r,h->layer,h->tap,true,io);
+    else {
+        if(io->mods)mods=io->mods(io->context);
+        if(!(r->extended.leader&&ex_event(r,p,0x30000U+h->tap,h->tap,true,now,mods,caps,io)))action_on(r,h->layer,h->tap,true,io);
+    }
 }
 static void tap_end(struct ksl_runtime *r,const struct ksl_held *h,const struct ksl_io *io){
     if(ksl_character(h->tap)){if(!ex_release(r,0x30000U+h->tap,io)){ex_dyn_record(r,h->tap,false);if(!r->extended.emitting&&io->override&&!io->override(io->context,h->tap,h->layer,false))return;if(io->character)io->character(io->context,h->tap,false,true);}return;}
     if(ksl_shortcut(h->tap)){if(h->output){ex_dyn_record(r,h->tap,false);ex_action(r,h->output,false,io);}return;}
     if(managed_layer(r,h->tap))layer_sync(r,io);
-    else if(!ksl_character(h->tap)&&!(h->tap>=KSL_SELECT&&h->tap<=KSL_PREVIOUS))action_on(r,h->layer,h->tap,false,io);
+    else if(!ksl_character(h->tap)&&!(h->tap>=KSL_SELECT&&h->tap<=KSL_PREVIOUS)){if(!ex_release(r,0x30000U+h->tap,io))action_on(r,h->layer,h->tap,false,io);}
 }
 static void replay(const struct ksl_io *io,unsigned pos,uint16_t code,bool down,int64_t now){
     if(io->replay)io->replay(io->context,pos,code,down,now);else io->action(io->context,code,down);
@@ -281,6 +290,7 @@ void ksl_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bo
         if(!resolved_hold)break;
         if(io->mods)mods=io->mods(io->context);
     }
+    if(r->extended.leader&&now>=r->extended.leader_due&&!pending(r)&&!r->deferred_count)ex_leader_end(r,p,now,io->mods?io->mods(io->context):mods,caps,io);
     switch_ready(r);
 }
 static bool event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t code,bool down,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io,bool force_tap,bool force_hold){

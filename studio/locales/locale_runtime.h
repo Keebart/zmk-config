@@ -75,6 +75,7 @@ bool ksl_usb_select(struct ksl_runtime *,const uint8_t *,const uint8_t *,uint8_t
 void ksl_emit_character(const uint8_t *,unsigned,uint16_t,uint8_t,bool,const struct ksl_io *);
 
 bool ksl_extended_event(struct ksl_runtime *,const uint8_t *,unsigned,uint16_t,bool,int64_t,uint8_t,bool,const struct ksl_io *);
+bool ksl_extended_has_edge(const struct ksl_runtime *,unsigned);
 
 bool ksl_text(struct ksl_runtime *,const uint8_t *,uint32_t,int64_t,const struct ksl_io *);
 void ksl_emit_unicode(struct ksl_runtime *,const uint8_t *,uint32_t,int64_t,const struct ksl_io *);
@@ -86,4 +87,7 @@ uint8_t ksl_character_report_mods(const struct ksl_runtime *,uint8_t);
 void ksl_character_clear_mods(struct ksl_runtime *);
 bool ksl_dynamic_macro_recording(const struct ksl_runtime *);
 bool ksl_dynamic_macro_playing(const struct ksl_runtime *);
-uint8_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);
+bool ksl_leader_live(const struct ksl_runtime *,const uint8_t *,uint8_t *,uint32_t *);
+uint8_t ksl_leader_feedback(const struct ksl_runtime *,int64_t,uint8_t *);
+uint16_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);
+static inline uint32_t ksl_indicator_state(const struct ksl_runtime *r,int64_t now){return (uint32_t)ksl_extra_indicators(r,now)|((uint32_t)ksl_leader_feedback(r,now,NULL)<<16);}
