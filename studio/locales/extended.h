@@ -17,6 +17,7 @@
 #define KSE_INDICATOR_LEADER_ACTIVE 0x2000u
 #define KSE_INDICATOR_LEADER_SUCCESS 0x4000u
 #define KSE_INDICATOR_LEADER_FAIL 0x8000u
+#define KSE_INDICATOR_KEYBOARD_LOCK 0x00010000u
 #define KSE_RULE_CAPS_WORD 128u
 #define KSE_RULE_OSM_ANY 129u
 #define KSE_RULE_OSM_SHIFT 130u
@@ -27,6 +28,7 @@
 #define KSE_RULE_LEADER_ACTIVE 135u
 #define KSE_RULE_LEADER_SUCCESS 136u
 #define KSE_RULE_LEADER_FAIL 137u
+#define KSE_RULE_KEYBOARD_LOCK 138u
 #define KSE_DYN_BLINK_MS 400
 #define KSE_LEADER_FEEDBACK_MS 550
 #define KSE_LEADER_BLINK_MS 110
@@ -45,9 +47,9 @@
 #define KSE_OVERLAY_TOGGLE 0x7f84
 #define KSE_SWAP 0x56f0
 static inline bool kse_code(uint16_t c){return (c>=0x7011&&c<=0x7013)||(c>=0x7f90&&c<=0x7f93)||(c>=KSE_UNICODE&&c<KSE_UNICODE+KSE_UNICODE_COUNT)||(c>=KSE_DYN_REC1&&c<=KSE_DYN_PLAY2)||c==KSE_LEADER||c==KSE_KEY_LOCK||(c>=KSE_SENTENCE&&c<=KSE_OVERLAY_TOGGLE)||c==KSE_SWAP||(c>=0x56f2&&c<=0x56f6);}
-static inline bool kse_indicator_rule_valid(uint8_t rule){if(!rule)return true;if(rule<=KSE_RULE_CAPS_WORD)return (rule&(rule-1u))==0;return rule>=KSE_RULE_OSM_ANY&&rule<=KSE_RULE_LEADER_FAIL;}
-static inline uint16_t kse_indicator_rule_bit(uint8_t rule){if(!rule)return 0;if(rule<=KSE_RULE_CAPS_WORD)return (uint16_t)rule;if(rule<=KSE_RULE_OSM_GUI)return (uint16_t)(1u<<(8u+(rule-KSE_RULE_OSM_ANY)));if(rule==KSE_RULE_LEADER_STATUS)return KSE_INDICATOR_LEADER_ACTIVE|KSE_INDICATOR_LEADER_SUCCESS|KSE_INDICATOR_LEADER_FAIL;if(rule<=KSE_RULE_LEADER_FAIL)return (uint16_t)(1u<<(13u+(rule-KSE_RULE_LEADER_ACTIVE)));return 0;}
-static inline uint16_t kse_status_indicators(bool caps_word,uint8_t osm_mods){uint16_t mask=caps_word?KSE_INDICATOR_CAPS_WORD:0u;if(osm_mods){mask|=KSE_INDICATOR_OSM_ANY;if(osm_mods&0x22u)mask|=KSE_INDICATOR_OSM_SHIFT;if(osm_mods&0x11u)mask|=KSE_INDICATOR_OSM_CTRL;if(osm_mods&0x44u)mask|=KSE_INDICATOR_OSM_ALT;if(osm_mods&0x88u)mask|=KSE_INDICATOR_OSM_GUI;}return mask;}
+static inline bool kse_indicator_rule_valid(uint8_t rule){if(!rule)return true;if(rule<=KSE_RULE_CAPS_WORD)return (rule&(rule-1u))==0;return rule>=KSE_RULE_OSM_ANY&&rule<=KSE_RULE_KEYBOARD_LOCK;}
+static inline uint32_t kse_indicator_rule_bit(uint8_t rule){if(!rule)return 0;if(rule<=KSE_RULE_CAPS_WORD)return (uint32_t)rule;if(rule<=KSE_RULE_OSM_GUI)return (uint32_t)(1u<<(8u+(rule-KSE_RULE_OSM_ANY)));if(rule==KSE_RULE_LEADER_STATUS)return KSE_INDICATOR_LEADER_ACTIVE|KSE_INDICATOR_LEADER_SUCCESS|KSE_INDICATOR_LEADER_FAIL;if(rule<=KSE_RULE_LEADER_FAIL)return (uint32_t)(1u<<(13u+(rule-KSE_RULE_LEADER_ACTIVE)));if(rule==KSE_RULE_KEYBOARD_LOCK)return KSE_INDICATOR_KEYBOARD_LOCK;return 0;}
+static inline uint32_t kse_status_indicators(bool caps_word,uint8_t osm_mods){uint32_t mask=caps_word?KSE_INDICATOR_CAPS_WORD:0u;if(osm_mods){mask|=KSE_INDICATOR_OSM_ANY;if(osm_mods&0x22u)mask|=KSE_INDICATOR_OSM_SHIFT;if(osm_mods&0x11u)mask|=KSE_INDICATOR_OSM_CTRL;if(osm_mods&0x44u)mask|=KSE_INDICATOR_OSM_ALT;if(osm_mods&0x88u)mask|=KSE_INDICATOR_OSM_GUI;}return mask;}
 unsigned kse_size(const uint8_t *);
 const uint8_t *kse_options(const uint8_t *);
 bool kse_valid(const uint8_t *);

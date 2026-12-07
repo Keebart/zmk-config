@@ -652,10 +652,10 @@ bool ks_frame(uint8_t out[KS_KEYS][3]) {
         ksl_lighting_awake(state.active.locales, k_uptime_get_32() - lighting_activity,
                            activity == ZMK_ACTIVITY_ACTIVE);
     int64_t now = k_uptime_get();
-    uint16_t extra = (uint16_t)ksl_extra_indicators(&locale_runtime, now) |
+    uint32_t extra = ksl_extra_indicators(&locale_runtime, now) |
                      (macro_vm.active ? KSE_INDICATOR_MACRO_PLAYING : 0u) |
                      kse_status_indicators(ks_word_active(), ks_oneshot_indicator_mods());
-    uint16_t locks = (uint16_t)host_locks | extra;
+    uint32_t locks = (uint32_t)host_locks | extra;
     uint8_t factor=(unsigned)kse_brightness(state.active.locales,k_uptime_get_32()-lighting_activity,locale_runtime.extended.dim_soon)*kspw_factor(state.active.locales)/255;
     ks_render_scaled(&renderer, &state.active, zmk_keymap_highest_layer_active(), locks, awake,
                      now, factor, out);

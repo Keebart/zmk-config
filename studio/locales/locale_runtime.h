@@ -89,5 +89,5 @@ bool ksl_dynamic_macro_recording(const struct ksl_runtime *);
 bool ksl_dynamic_macro_playing(const struct ksl_runtime *);
 bool ksl_leader_live(const struct ksl_runtime *,const uint8_t *,uint8_t *,uint32_t *);
 uint8_t ksl_leader_feedback(const struct ksl_runtime *,int64_t,uint8_t *);
-uint16_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);
-static inline uint32_t ksl_indicator_state(const struct ksl_runtime *r,int64_t now){return (uint32_t)ksl_extra_indicators(r,now)|((uint32_t)ksl_leader_feedback(r,now,NULL)<<16);}
+uint32_t ksl_extra_indicators(const struct ksl_runtime *,int64_t);
+static inline uint32_t ksl_indicator_state(const struct ksl_runtime *r,int64_t now){return ksl_extra_indicators(r,now)|((uint32_t)ksl_leader_feedback(r,now,NULL)<<28);}

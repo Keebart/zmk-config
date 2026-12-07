@@ -321,8 +321,9 @@ uint8_t ksl_leader_feedback(const struct ksl_runtime *r,int64_t now,uint8_t *mat
     if(matched_index_out&&r->extended.leader_result==KSE_LEADER_RESULT_MATCHED)*matched_index_out=r->extended.leader_result_index;
     return r->extended.leader_result;
 }
-uint16_t ksl_extra_indicators(const struct ksl_runtime *r,int64_t now){
-    uint16_t mask=0;
+uint32_t ksl_extra_indicators(const struct ksl_runtime *r,int64_t now){
+    uint32_t mask=0;
+    if(r->extended.keyboard_lock)mask|=KSE_INDICATOR_KEYBOARD_LOCK;
     if(r->extended.dyn_recording){
         int64_t elapsed=now>=r->extended.dyn_rec_start?now-r->extended.dyn_rec_start:0;
         if(((elapsed/KSE_DYN_BLINK_MS)&1)==0)mask|=KSE_INDICATOR_MACRO_RECORDING;

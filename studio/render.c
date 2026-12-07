@@ -255,7 +255,7 @@ static void scale_rgb(const uint8_t rgb[3], uint8_t brightness, uint8_t factor, 
     }
 }
 void ks_render_scaled(struct ks_renderer *r, const struct ks_config *c, unsigned layer,
-                      uint16_t locks, bool awake, int64_t now, uint8_t factor,
+                      uint32_t locks, bool awake, int64_t now, uint8_t factor,
                       uint8_t out[KS_KEYS][3]) {
     memset(out, 0, KS_KEYS * 3);
     if (!awake || !factor || layer >= KS_LAYERS)
@@ -290,7 +290,7 @@ void ks_render_scaled(struct ks_renderer *r, const struct ks_config *c, unsigned
             scale_rgb(rule + 1, brightness, factor, out[p]);
     }
 }
-void ks_render(struct ks_renderer *r, const struct ks_config *c, unsigned layer, uint16_t locks,
+void ks_render(struct ks_renderer *r, const struct ks_config *c, unsigned layer, uint32_t locks,
                bool awake, int64_t now, uint8_t out[KS_KEYS][3]) {
     ks_render_scaled(r, c, layer, locks, awake, now, 255, out);
 }
