@@ -411,6 +411,25 @@ static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mod
     }
     r->draining=false;switch_ready(r);
 }
+static bool immediate_release_code(uint16_t code){
+    return ksl_character(code)||ksl_shortcut(code)||(code>=4&&code<=0xdf)||(code>=0x104&&code<=0x1fff&&(code&255)>=4&&(code&255)<=0xdf);
+}
+static bool immediate_release(const struct ksl_runtime *r,unsigned pos){
+    for(unsigned i=0;i<r->deferred_count;i++)if(r->deferred[i].position==pos)return false;
+    for(unsigned i=0;i<KSL_HELD;i++){
+        const struct ksl_held *h=&r->held[i];
+        if(!h->used||h->position!=pos)continue;
+        if(!h->hold)return immediate_release_code(h->code);
+        if(h->tap_active)return immediate_release_code(h->tap);
+        if(h->resolved)return immediate_release_code(h->hold);
+        return false;
+    }
+    for(unsigned i=0;i<32;i++){
+        const struct kse_edge *e=&r->extended.edges[i];
+        if(e->used&&e->pos==pos)return e->release&&immediate_release_code(e->code);
+    }
+    return false;
+}
 static bool flow_key(const uint8_t *p,unsigned active,uint16_t code,uint8_t mods,bool caps){
     if(ksl_character(code)){
         struct ksl_output out;if(!ksl_resolve(p,active,code,mods,caps,&out)||out.count!=1||(out.strokes[0].mods&0xdd))return false;
@@ -444,6 +463,11 @@ bool ksl_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t code
         for(unsigned i=0;i<KSL_HELD;i++)if(r->held[i].used&&r->held[i].hold&&r->held[i].position!=pos)r->held[i].interrupted=true;
     }
     if(pending(r)||r->deferred_count){
+        // Release already-active non-modifier keys immediately while a later
+        // hold-tap is undecided so normal key rolls never hold keys down long
+        // enough to trigger OS key repeat. Modifiers, layers and queued keys
+        // stay ordered behind the pending hold-tap.
+        if(!down&&immediate_release(r,pos))return event(r,p,pos,code,false,now,mods,caps,io,false,false);
         // Resolve an overloaded queue as a hold; never drop a release edge.
         while(r->deferred_count==KSL_DEFERRED){
             struct ksl_held *h=pending(r);if(h)hold_start(r,h,p,now,mods,caps,io);
