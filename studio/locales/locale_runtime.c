@@ -73,7 +73,8 @@ bool ksl_character_press(struct ksl_runtime *r,const uint8_t *p,uint16_t source,
     if(!slot)return true; // bounded capacity: never introduce an untracked press
     uint8_t added=io->mods?(mods&~io->mods(io->context)):0;
     if(io->prepare)io->prepare(io->context,source,true);
-    if(io->mods)mods=io->mods(io->context)|added;
+    uint8_t live=io->mods?io->mods(io->context):mods;
+    mods=live|added;
     struct ksl_output out;
     if(!ksl_resolve(p,r->active,code,mods,caps,&out)){
         if(io->prepare)io->prepare(io->context,source,false);
@@ -94,7 +95,11 @@ bool ksl_character_press(struct ksl_runtime *r,const uint8_t *p,uint16_t source,
     // Re-trigger when a distinct character shares the same base HID usage
     // (for example rolling ')' into '0' or '0' into ')').
     if(already)io->stroke(io->context,out.strokes[0].key,false);
-    *slot=(struct ksl_character_hold){.code=source,.key=out.strokes[0].key,.mods=out.strokes[0].mods,.suppress=code==0x8020?0:(mods&0x22),.count=1};
+    // Let live physical/weak Shift keep owning Shift-resolved characters so
+    // releasing Shift while holding keys (e.g. Shift + A/D in games) clears it.
+    uint8_t want=out.strokes[0].mods;
+    bool pass_shift=code==0x8020||((live&0x22u)&&(want&0x22u));
+    *slot=(struct ksl_character_hold){.code=source,.key=out.strokes[0].key,.mods=pass_shift?(want&~0x22u):want,.suppress=pass_shift?0:(live&0x22u),.count=1};
     io->stroke(io->context,slot->key,true);
     return true;
 }
