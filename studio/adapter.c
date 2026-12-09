@@ -90,6 +90,9 @@ K_WORK_DELAYABLE_DEFINE(combo_work, combo_timeout);
 // Resolve releases from the same binding as their press, including transparent
 // layers.
 static uint16_t pressed_codes[KS_LAYERS][KS_KEYS];
+static uint16_t combo_emitted_codes[KS_KEYS];
+static uint32_t combo_press_layers[KS_KEYS];
+static bool combo_emitted_active[KS_KEYS];
 K_MUTEX_DEFINE(state_mutex);
 static struct kspw_state power_state;
 static uint8_t saved_power[KSPW_RECORD_BYTES];
@@ -297,6 +300,13 @@ static struct zmk_behavior_binding translate(uint16_t c) {
 #include "pointer_port.inc"
 #include "locale_port.inc"
 #include "repeat_port.inc"
+static uint32_t combo_layer_mask(void) {
+    uint32_t mask = 0;
+    for (unsigned i = 0; i < KS_LAYERS; i++)
+        if (zmk_keymap_layer_active(i))
+            mask |= BIT(i);
+    return mask;
+}
 static int invoke(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event event,
                   bool pressed) {
     unsigned l = binding->param1, pos = binding->param2;
@@ -317,6 +327,10 @@ static int invoke(struct zmk_behavior_binding *binding, struct zmk_behavior_bind
         k_mutex_unlock(&state_mutex);
         return ZMK_BEHAVIOR_TRANSPARENT;
     }
+    if (pressed && !combos.keys[pos].state) {
+        combo_press_layers[pos] = combo_layer_mask();
+        combo_emitted_active[pos] = false;
+    }
     ks_combo_input(&combos, &state.active, pos, code, pressed, event.timestamp, combo_emit, NULL);
     int64_t due = ks_combo_deadline(&combos, &state.active);
     if (due != INT64_MAX)
@@ -325,9 +339,25 @@ static int invoke(struct zmk_behavior_binding *binding, struct zmk_behavior_bind
     return ZMK_BEHAVIOR_OPAQUE;
 }
 static void combo_emit(void *arg, unsigned pos, uint16_t code, bool down, int64_t at) {
+    uint8_t layer = zmk_keymap_highest_layer_active();
+    if (pos < KS_KEYS) {
+        if (down) {
+            if (combo_layer_mask() != combo_press_layers[pos]) {
+                code = locale_lookup(NULL, pos, code);
+                layer = locale_layer;
+                if (code > 1)
+                    display_key_pressed(code);
+            }
+            combo_emitted_codes[pos] = code;
+            combo_emitted_active[pos] = true;
+        } else if (combo_emitted_active[pos]) {
+            code = combo_emitted_codes[pos];
+            combo_emitted_active[pos] = false;
+        }
+    }
     struct zmk_behavior_binding_event e = {.position = pos,
                                            .timestamp = at,
-                                           .layer = zmk_keymap_highest_layer_active(),
+                                           .layer = layer,
                                            .source = ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL};
     execute(code, e, down);
 }
@@ -842,6 +872,7 @@ static void run(void *a, void *b, void *c) {
             lighting_enabled = true;
             memset(tap_latched, 0, sizeof(tap_latched));
             memset(&combos, 0, sizeof(combos));
+            memset(combo_emitted_active, 0, sizeof(combo_emitted_active));
             memset(&renderer, 0, sizeof(renderer));
             zmk_keymap_layer_to(0);
         }

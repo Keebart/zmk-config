@@ -20,6 +20,8 @@ def patch(kind, text):
     if kind=='header':
         # ID 1 remains the existing six-key/LED report, IDs 2 and 3 unchanged.
         # Append a separate full-usage keyboard report; normal/boot typing stays 6KRO.
+        # Leave 0xe0..0xe7 as constant padding inside bits[28] so modifier usages
+        # are not duplicated in Report ID 4 (Windows BLE HOGP / HID 1.11 §6.2.2.5).
         anchor='    HID_END_COLLECTION,\n    HID_USAGE_PAGE(HID_USAGE_CONSUMER),'
         descriptor='''    HID_END_COLLECTION,
     HID_USAGE_PAGE(HID_USAGE_GEN_DESKTOP), HID_USAGE(HID_USAGE_GD_KEYBOARD),
@@ -28,7 +30,11 @@ def patch(kind, text):
     HID_USAGE_MIN8(0xe0), HID_USAGE_MAX8(0xe7),
     HID_LOGICAL_MIN8(0), HID_LOGICAL_MAX8(1), HID_REPORT_SIZE(1), HID_REPORT_COUNT(8),
     HID_INPUT(ZMK_HID_MAIN_VAL_DATA | ZMK_HID_MAIN_VAL_VAR | ZMK_HID_MAIN_VAL_ABS),
-    HID_USAGE_MIN8(0), HID_USAGE_MAX8(239), HID_REPORT_SIZE(1), HID_REPORT_COUNT(240),
+    HID_USAGE_MIN8(0), HID_USAGE_MAX8(0xdf), HID_REPORT_SIZE(1), HID_REPORT_COUNT(224),
+    HID_INPUT(ZMK_HID_MAIN_VAL_DATA | ZMK_HID_MAIN_VAL_VAR | ZMK_HID_MAIN_VAL_ABS),
+    HID_REPORT_SIZE(8), HID_REPORT_COUNT(1),
+    HID_INPUT(ZMK_HID_MAIN_VAL_CONST | ZMK_HID_MAIN_VAL_VAR | ZMK_HID_MAIN_VAL_ABS),
+    HID_USAGE_MIN8(0xe8), HID_USAGE_MAX8(0xef), HID_REPORT_SIZE(1), HID_REPORT_COUNT(8),
     HID_INPUT(ZMK_HID_MAIN_VAL_DATA | ZMK_HID_MAIN_VAL_VAR | ZMK_HID_MAIN_VAL_ABS),
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
     HID_USAGE_PAGE(HID_USAGE_LED), HID_USAGE_MIN8(1), HID_USAGE_MAX8(5),
