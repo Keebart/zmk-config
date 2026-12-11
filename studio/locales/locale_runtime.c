@@ -360,6 +360,29 @@ static void remove_deferred(struct ksl_runtime *r,unsigned at){
 }
 static bool modifier_hold(uint16_t code){return (code>=0xe0&&code<=0xe7)||(code>=0x100&&code<=0x1f00&&!(code&255));}
 static bool mod_tap(const uint8_t *p,uint16_t code){return (code>=0x2000&&code<=0x3fff)||(code>=KSL_COMPOUND&&code<KSL_COMPOUND+p[6]&&modifier_hold(ksl_compound(p,code,1)));}
+static bool layer_hold(const uint8_t *p,uint16_t code){return ex_layer_hold(code)||(code>=0x4000&&code<=0x4fff)||(code>=KSL_COMPOUND&&code<KSL_COMPOUND+p[6]&&ex_layer_hold(ksl_compound(p,code,1)));}
+static bool immediate_release_code(uint16_t code){
+    return ksl_character(code)||ksl_shortcut(code)||(code>=4&&code<=0xdf)||(code>=0x104&&code<=0x1fff&&(code&255)>=4&&(code&255)<=0xdf);
+}
+static bool immediate_release_active(const struct ksl_runtime *r,unsigned pos){
+    for(unsigned i=0;i<KSL_HELD;i++){
+        const struct ksl_held *h=&r->held[i];
+        if(!h->used||h->position!=pos)continue;
+        if(!h->hold)return immediate_release_code(h->code);
+        if(h->tap_active)return immediate_release_code(h->tap);
+        if(h->resolved)return immediate_release_code(h->hold);
+        return false;
+    }
+    for(unsigned i=0;i<32;i++){
+        const struct kse_edge *e=&r->extended.edges[i];
+        if(e->used&&e->pos==pos)return e->release&&immediate_release_code(e->code);
+    }
+    return false;
+}
+static bool immediate_release(const struct ksl_runtime *r,unsigned pos){
+    for(unsigned i=0;i<r->deferred_count;i++)if(r->deferred[i].position==pos)return false;
+    return immediate_release_active(r,pos);
+}
 static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     if(r->draining)return;
     r->draining=true;
@@ -373,14 +396,26 @@ static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mod
                 if(!e.down&&e.position==h->position){
                     remove_deferred(r,i);event(r,p,e.position,e.code,false,e.time,e.mods,e.caps,io,false,false);decided=true;break;
                 }
+                if(!e.down){
+                    bool prior=false;
+                    for(unsigned j=0;j<i;j++)if(r->deferred[j].position==e.position){prior=true;break;}
+                    if(!prior&&immediate_release_active(r,e.position)){
+                        uint16_t rel=e.code;
+                        for(unsigned k=0;k<KSL_HELD;k++)if(r->held[k].used&&r->held[k].position==e.position){rel=r->held[k].code;break;}
+                        remove_deferred(r,i);
+                        if(!event(r,p,e.position,rel,false,e.time,e.mods,e.caps,io,false,false))
+                            replay(io,e.position,rel,false,e.time);
+                        decided=true;break;
+                    }
+                }
                 if(e.down&&e.position!=h->position){
                     h->interrupted=true;
                     unsigned first=io->hand&&!ksl_chordal_exempt(p,h->position)?io->hand(io->context,h->position):0;
                     unsigned second=io->hand&&!ksl_chordal_exempt(p,e.position)?io->hand(io->context,e.position):0;
                     if((h->flags&KSL_CHORDAL)&&first&&first==second){
-                        // Keep a stack of home-row modifiers undecided until a
-                        // real trigger or release distinguishes a chord from a roll.
-                        if(!e.tap&&modifier_hold(h->hold)&&mod_tap(p,e.code))continue;
+                        // Keep a stack of home-row modifiers or modifier/layer holds
+                        // undecided until a real trigger or release distinguishes a chord from a roll.
+                        if(!e.tap&&((modifier_hold(h->hold)&&(mod_tap(p,e.code)||layer_hold(p,e.code)))||(ex_layer_hold(h->hold)&&mod_tap(p,e.code))))continue;
                         tap_start(r,h,p,e.time,mods,caps,io);decided=true;break;
                     }
                     if(!(h->flags&(KSL_PERMISSIVE|KSL_TAP_PREFERRED))){
@@ -415,25 +450,6 @@ static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mod
         }
     }
     r->draining=false;switch_ready(r);
-}
-static bool immediate_release_code(uint16_t code){
-    return ksl_character(code)||ksl_shortcut(code)||(code>=4&&code<=0xdf)||(code>=0x104&&code<=0x1fff&&(code&255)>=4&&(code&255)<=0xdf);
-}
-static bool immediate_release(const struct ksl_runtime *r,unsigned pos){
-    for(unsigned i=0;i<r->deferred_count;i++)if(r->deferred[i].position==pos)return false;
-    for(unsigned i=0;i<KSL_HELD;i++){
-        const struct ksl_held *h=&r->held[i];
-        if(!h->used||h->position!=pos)continue;
-        if(!h->hold)return immediate_release_code(h->code);
-        if(h->tap_active)return immediate_release_code(h->tap);
-        if(h->resolved)return immediate_release_code(h->hold);
-        return false;
-    }
-    for(unsigned i=0;i<32;i++){
-        const struct kse_edge *e=&r->extended.edges[i];
-        if(e->used&&e->pos==pos)return e->release&&immediate_release_code(e->code);
-    }
-    return false;
 }
 static bool flow_key(const uint8_t *p,unsigned active,uint16_t code,uint8_t mods,bool caps){
     if(ksl_character(code)){

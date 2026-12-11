@@ -295,8 +295,10 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
     case 4:
     case 9:
     case 12:
-    case 15:
         used = 0;
+        break;
+    case 15:
+        used = 1;
         break;
     case 13:
         used = 7;
@@ -318,7 +320,7 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
         out[5] = 1;
         return;
     }
-    if (used > 26 || !zeros(p + used, 26 - used) || (op == 10 && p[4] > 1)) {
+    if (used > 26 || !zeros(p + used, 26 - used) || (op == 10 && p[4] > 1) || (op == 15 && p[0] > 1)) {
         out[5] = 2;
         return;
     }
@@ -333,7 +335,7 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
     }
     switch (op) {
     case 15:
-        keebart_release(r,KS_MODEL_ID,1,8);
+        keebart_release(r,KS_MODEL_ID,KS_ROLE,8);
         memcpy(r+12,s->peer_release,12);
         break;
     case 0:

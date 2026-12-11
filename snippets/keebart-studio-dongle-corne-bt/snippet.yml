@@ -1,0 +1,14 @@
+name: keebart-studio-dongle-corne-bt
+append:
+  EXTRA_CONF_FILE: dongle.conf
+  EXTRA_DTC_OVERLAY_FILE: dongle.overlay
+boards:
+  seeeduino_xiao_ble:
+    append:
+      EXTRA_DTC_OVERLAY_FILE: ../keebart-studio-dongle/partitions_27000.overlay
+  xiao_ble:
+    append:
+      EXTRA_DTC_OVERLAY_FILE: ../keebart-studio-dongle/partitions_27000.overlay
+  xiao_ble_sense:
+    append:
+      EXTRA_DTC_OVERLAY_FILE: ../keebart-studio-dongle/partitions_27000.overlay

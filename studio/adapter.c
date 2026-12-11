@@ -843,7 +843,7 @@ static void run(void *a, void *b, void *c) {
             memcpy(output, input, 5);
             output[5] = 5;
         } else {
-            if (input[3]==15) ks_peer_release(state.peer_release);
+            if (input[3]==15) ks_peer_release_at(input[6], state.peer_release);
             if(input[3]==10 || (input[3]==8 && ks_mapping_changed(&state.active,&state.staged))){ks_override_lifecycle_cancel();pointer_cancel();}
             if(input[3]==17)locale_request(input,output);
             else if(input[3]==16)ksn_handle(input,output,!state.unlocking && !state.staging);

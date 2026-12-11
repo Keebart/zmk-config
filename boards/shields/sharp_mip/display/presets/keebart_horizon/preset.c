@@ -291,6 +291,10 @@ static void draw_bold_battery(uint8_t fb[KSM_FB_BYTES], int x, int y, uint8_t le
 }
 
 static void draw_host_link_icon(uint8_t fb[KSM_FB_BYTES], int x, int y, const ksm_state_t *s) {
+    if (s->transport == KSM_TRANSPORT_NONE) {
+        ksm_blit_mask(fb, x, y, 13, 11, KSM_ICON_OFF_13X11, 1);
+        return;
+    }
     if (s->transport == KSM_TRANSPORT_USB) {
         ksm_blit_mask(fb, x, y, 13, 11, KSM_ICON_USB_13X11, 1);
         return;
@@ -338,9 +342,12 @@ static void draw_bt_constellation_node(uint8_t fb[KSM_FB_BYTES], int cx, int cy,
         draw_profile_ring(fb, cx, cy, 1);
     }
 
-    /* Inner selection disc (always clean filled disc like nice!view; USB icon in header shows host) */
-    (void)is_usb;
-    if (selected) {
+    /* Inner selection state:
+     * - Bluetooth output active: bold filled disc with inverted digit.
+     * - USB output active: keep digit unfilled (no solid BT disc) with a subtle
+     *   3px standby underline under the staged BT slot so USB vs. BT is instant.
+     */
+    if (selected && !is_usb) {
         for (int dy = -5; dy <= 5; dy++) {
             for (int dx = -5; dx <= 5; dx++) {
                 if (dx * dx + dy * dy <= 29) {
@@ -351,6 +358,9 @@ static void draw_bt_constellation_node(uint8_t fb[KSM_FB_BYTES], int cx, int cy,
         ksm_text5x7(fb, cx - 2, cy - 3, digit, 0);
     } else {
         ksm_text5x7(fb, cx - 2, cy - 3, digit, 1);
+        if (selected && is_usb) {
+            ksm_hline(fb, cx - 1, cy + 5, 3, 1);
+        }
     }
 }
 
@@ -391,9 +401,11 @@ void ksm_preset_render_left(uint8_t fb[KSM_FB_BYTES], const ksm_state_t *s) {
         {13, 28}, {54, 28}, {34, 39}, {13, 50}, {54, 50},
     };
     uint8_t is_usb = (s->transport == KSM_TRANSPORT_USB) ? 1u : 0u;
+    uint8_t has_transport = (s->transport != KSM_TRANSPORT_NONE) ? 1u : 0u;
     for (uint8_t i = 0; i < 5u; i++) {
         uint8_t bit = (uint8_t)(1u << i);
-        draw_bt_constellation_node(fb, NODES[i][0], NODES[i][1], i, i == s->active_profile,
+        draw_bt_constellation_node(fb, NODES[i][0], NODES[i][1], i,
+                                   has_transport && i == s->active_profile,
                                    (s->profiles_connected & bit) != 0,
                                    (s->profiles_bonded & bit) != 0, is_usb);
     }

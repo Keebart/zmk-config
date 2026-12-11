@@ -1,6 +1,6 @@
 #pragma once
 #if defined(CONFIG_BOARD_SOFLE_CHOC_PRO_LEFT) || defined(CONFIG_BOARD_SOFLE_CHOC_PRO_RIGHT) ||     \
-    defined(KS_MODEL_SOFLE)
+    defined(CONFIG_KEEBART_STUDIO_MODEL_SOFLE) || defined(KS_MODEL_SOFLE)
 #define KS_SOFLE 1
 #define KS_KEYS 60
 #define KS_ENCODERS 2
@@ -9,7 +9,7 @@
 #define KS_BOOTMAGIC_LEFT 0
 #define KS_BOOTMAGIC_RIGHT 11
 #elif defined(CONFIG_BOARD_PIANTOR_PRO_BT_LEFT) || defined(CONFIG_BOARD_PIANTOR_PRO_BT_RIGHT) ||   \
-    defined(KS_MODEL_PIANTOR)
+    defined(CONFIG_KEEBART_STUDIO_MODEL_PIANTOR) || defined(KS_MODEL_PIANTOR)
 #define KS_PIANTOR 1
 #define KS_KEYS 42
 #define KS_ENCODERS 0
@@ -35,4 +35,33 @@
 #define KS_MODEL_ID 0x0306
 #else
 #define KS_MODEL_ID 0x0304
+#endif
+
+#if defined(CONFIG_KEEBART_STUDIO_DONGLE)
+#define KS_IS_DONGLE 1
+#define KS_IS_LEFT_HALF 0
+#define KS_IS_RIGHT_HALF 0
+#define KS_ROLE 3
+#elif defined(CONFIG_BOARD_CORNE_CHOC_PRO_RIGHT) || defined(CONFIG_BOARD_SOFLE_CHOC_PRO_RIGHT) || \
+    defined(CONFIG_BOARD_PIANTOR_PRO_BT_RIGHT)
+#define KS_IS_DONGLE 0
+#define KS_IS_LEFT_HALF 0
+#define KS_IS_RIGHT_HALF 1
+#define KS_ROLE 2
+#elif defined(CONFIG_BOARD_CORNE_CHOC_PRO_LEFT) || defined(CONFIG_BOARD_SOFLE_CHOC_PRO_LEFT) || \
+    defined(CONFIG_BOARD_PIANTOR_PRO_BT_LEFT)
+#define KS_IS_DONGLE 0
+#define KS_IS_LEFT_HALF 1
+#define KS_IS_RIGHT_HALF 0
+#define KS_ROLE 1
+#elif defined(CONFIG_KEEBART_STUDIO_PERIPHERAL)
+#define KS_IS_DONGLE 0
+#define KS_IS_LEFT_HALF 0
+#define KS_IS_RIGHT_HALF 1
+#define KS_ROLE 2
+#else
+#define KS_IS_DONGLE 0
+#define KS_IS_LEFT_HALF 1
+#define KS_IS_RIGHT_HALF 0
+#define KS_ROLE 1
 #endif

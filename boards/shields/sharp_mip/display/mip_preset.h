@@ -15,6 +15,7 @@
 
 #define KSM_TRANSPORT_USB 0u
 #define KSM_TRANSPORT_BLE 1u
+#define KSM_TRANSPORT_NONE 2u
 
 #define KSM_MOD_CTRL (1u << 0)
 #define KSM_MOD_SHIFT (1u << 1)
@@ -37,7 +38,7 @@ typedef struct {
     uint8_t peripheral_connected; /* 1 when split wireless link is active */
 
     /* Output transport & Bluetooth profiles (0..4) */
-    uint8_t transport;          /* KSM_TRANSPORT_USB or KSM_TRANSPORT_BLE */
+    uint8_t transport;          /* KSM_TRANSPORT_USB, KSM_TRANSPORT_BLE, or KSM_TRANSPORT_NONE */
     uint8_t active_profile;     /* 0..4 */
     uint8_t profiles_bonded;    /* bitmask bit i = profile i bonded */
     uint8_t profiles_connected; /* bitmask bit i = profile i connected */

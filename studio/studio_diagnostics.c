@@ -14,7 +14,7 @@ static __noinit struct kdg_store retained;
 static struct kdg_runtime recorder;
 static volatile uint32_t sampled_uptime;
 void kdg_zmk_add(uint32_t kind,uint32_t value,uint32_t aux){uint32_t now=k_uptime_get_32();unsigned key=irq_lock();sampled_uptime=now;kdg_add(&recorder,now,kind,value,aux);irq_unlock(key);}
-static int init(void){uint32_t reset=NRF_POWER->RESETREAS;NRF_POWER->RESETREAS=reset;kdg_init(&recorder,&retained,KEEBART_RELEASE_ID,IS_ENABLED(CONFIG_KEEBART_STUDIO)?1:2,reset);return 0;}
+static int init(void){uint32_t reset=NRF_POWER->RESETREAS;NRF_POWER->RESETREAS=reset;kdg_init(&recorder,&retained,KEEBART_RELEASE_ID,KS_ROLE,reset);return 0;}
 SYS_INIT(init,PRE_KERNEL_1,99);
 void __real_z_fatal_error(unsigned int reason,const z_arch_esf_t *esf);
 void __wrap_z_fatal_error(unsigned int reason,const z_arch_esf_t *esf){

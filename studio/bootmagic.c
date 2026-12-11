@@ -12,17 +12,23 @@
 #include "bootmagic.h"
 #include "hardware.h"
 
+extern int __real_usb_enable(usb_dc_status_callback status_cb);
+
+#if KS_IS_DONGLE
+int __wrap_usb_enable(usb_dc_status_callback status_cb) {
+    return __real_usb_enable(status_cb);
+}
+#else
 #define KS_BOOTLOADER_MAGIC 0x57
 
 static struct ks_bootmagic bootmagic = {
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_PERIPHERAL)
+#if KS_IS_RIGHT_HALF
     .magic = KS_BOOTMAGIC_RIGHT,
 #else
     .magic = KS_BOOTMAGIC_LEFT,
 #endif
 };
 
-extern int __real_usb_enable(usb_dc_status_callback status_cb);
 static usb_dc_status_callback next_usb_status_cb;
 static bool usb_vbus_seen;
 static bool usb_host_seen;
@@ -109,3 +115,4 @@ SYS_INIT(bootmagic_init, APPLICATION, 99);
 ZMK_LISTENER(keebart_bootmagic, bootmagic_event);
 ZMK_SUBSCRIPTION(keebart_bootmagic, zmk_position_state_changed);
 ZMK_SUBSCRIPTION(keebart_bootmagic, zmk_usb_conn_state_changed);
+#endif

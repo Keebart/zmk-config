@@ -1,0 +1,3 @@
+/* Central Studio storage (64 KiB at 0xe4000) for SoftDevice S140 v6 (0x26000) boards. */
+&code_partition { reg = <0x00026000 0x000be000>; };
+&storage_partition { reg = <0x000e4000 0x00010000>; };

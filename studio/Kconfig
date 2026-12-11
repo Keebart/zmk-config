@@ -6,6 +6,28 @@ config KEEBART_STUDIO
     select USB_DEVICE_HID
     select ZMK_USB_BOOT
 
+config KEEBART_STUDIO_DONGLE
+    bool "Keebart Studio split dongle central"
+    depends on KEEBART_STUDIO && ZMK_SPLIT && ZMK_SPLIT_ROLE_CENTRAL
+
+choice KEEBART_STUDIO_MODEL
+    prompt "Keebart Studio keyboard model"
+    default KEEBART_STUDIO_MODEL_AUTO
+
+config KEEBART_STUDIO_MODEL_AUTO
+    bool "Infer from board target"
+
+config KEEBART_STUDIO_MODEL_CORNE
+    bool "Corne Choc Pro BT"
+
+config KEEBART_STUDIO_MODEL_SOFLE
+    bool "Sofle Choc Pro BT"
+
+config KEEBART_STUDIO_MODEL_PIANTOR
+    bool "Piantor Pro BT"
+
+endchoice
+
 config KEEBART_STUDIO_PERIPHERAL
     bool "Keebart Studio split lighting receiver"
     depends on ZMK_SPLIT && !ZMK_SPLIT_ROLE_CENTRAL

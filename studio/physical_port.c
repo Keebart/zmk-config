@@ -4,5 +4,9 @@
 #include "physical/record.inc"
 #include <zephyr/sys/util.h>
 bool ks_display_present(void) {
-    return ksh_flags() & (IS_ENABLED(CONFIG_KEEBART_STUDIO) ? KSH_LEFT_DISPLAY : KSH_RIGHT_DISPLAY);
+#if KS_IS_DONGLE
+    return false;
+#else
+    return ksh_flags() & (KS_IS_LEFT_HALF ? KSH_LEFT_DISPLAY : KSH_RIGHT_DISPLAY);
+#endif
 }

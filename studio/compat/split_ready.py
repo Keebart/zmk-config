@@ -12,6 +12,16 @@ def replace(old,new):
 replace('struct peripheral_slot {\n', '''struct peripheral_slot {
     atomic_t keebart_ready;
 ''')
+replace('    struct bt_gatt_discover_params sub_discover_params;\n', '''    struct bt_gatt_discover_params sub_discover_params;
+    struct bt_gatt_discover_params sensor_sub_discover_params;
+''')
+replace('            slot->sensor_subscribe_params.disc_params = &slot->sub_discover_params;',
+        '            slot->sensor_subscribe_params.disc_params = &slot->sensor_sub_discover_params;')
+replace('    slot->subscribe_params.value_handle = 0;\n', '''    slot->subscribe_params.value_handle = 0;
+#if ZMK_KEYMAP_HAS_SENSORS
+    slot->sensor_subscribe_params.value_handle = 0;
+#endif
+''')
 needle='int release_peripheral_slot(int index) {'
 bridge='''// Private Studio readiness, separate from merely connected/encrypted.
 // Native discovery can enqueue several CCC operations from Bluetooth RX.
@@ -107,5 +117,37 @@ replace(
     '        }\n'
     '        return err;\n'
     '    }',
+)
+
+# Disconnect split peripherals when link encryption/pairing fails so a peripheral
+# never stays wedged in an unencrypted BT_SECURITY_L1 zombie slot.
+replace(
+    'static void split_central_security_changed(struct bt_conn *conn, bt_security_t level,\n'
+    '                                           enum bt_security_err err) {\n'
+    '    struct peripheral_slot *slot = peripheral_slot_for_conn(conn);\n'
+    '    if (!slot || !slot->selected_physical_layout_handle) {\n'
+    '        return;\n'
+    '    }\n'
+    '\n'
+    '    if (err > 0) {\n'
+    '        LOG_DBG("Skipping updating the physical layout for peripheral with security error");\n'
+    '        return;\n'
+    '    }\n',
+    'static void split_central_security_changed(struct bt_conn *conn, bt_security_t level,\n'
+    '                                           enum bt_security_err err) {\n'
+    '    struct peripheral_slot *slot = peripheral_slot_for_conn(conn);\n'
+    '    if (!slot) {\n'
+    '        return;\n'
+    '    }\n'
+    '\n'
+    '    if (err > 0) {\n'
+    '        LOG_WRN("Peripheral security failed (%d); disconnecting", err);\n'
+    '        bt_conn_disconnect(conn, BT_HCI_ERR_AUTH_FAIL);\n'
+    '        return;\n'
+    '    }\n'
+    '\n'
+    '    if (!slot->selected_physical_layout_handle) {\n'
+    '        return;\n'
+    '    }\n',
 )
 pathlib.Path(sys.argv[2]).write_text(source)

@@ -94,3 +94,46 @@ include:
   - board: sofle_choc_pro_right
     shield: settings_reset
     snippet: studio-rpc-usb-uart
+
+  # Dongle mode: Left peripherals (Right peripherals are shared with Direct BT above)
+  - board: corne_choc_pro_left
+    snippet: keebart-studio-peripheral
+    shield: sharp_mip
+    artifact-name: corne_choc_pro_bt_keebart_left_peripheral
+  - board: corne_choc_pro_left
+    snippet: keebart-studio-peripheral
+    artifact-name: corne_choc_pro_bt_keebart_left_peripheral_nodisplay
+  - board: sofle_choc_pro_left
+    snippet: keebart-studio-peripheral
+    shield: sharp_mip
+    artifact-name: sofle_choc_pro_bt_keebart_left_peripheral
+  - board: sofle_choc_pro_left
+    snippet: keebart-studio-peripheral
+    artifact-name: sofle_choc_pro_bt_keebart_left_peripheral_nodisplay
+  - board: piantor_pro_bt_left
+    snippet: keebart-studio-peripheral
+    shield: sharp_mip
+    artifact-name: piantor_pro_bt_keebart_left_peripheral
+  - board: piantor_pro_bt_left
+    snippet: keebart-studio-peripheral
+    artifact-name: piantor_pro_bt_keebart_left_peripheral_nodisplay
+
+  # Curated USB-only nRF52840 dongles (custom nRF52840 dongles can reuse the same snippet)
+  - board: seeeduino_xiao_ble
+    snippet: keebart-studio-dongle-corne-bt
+    artifact-name: corne_choc_pro_bt_keebart_dongle_xiao
+  - board: nice_nano_v2
+    snippet: keebart-studio-dongle-corne-bt
+    artifact-name: corne_choc_pro_bt_keebart_dongle_nicenano
+  - board: seeeduino_xiao_ble
+    snippet: keebart-studio-dongle-sofle-bt
+    artifact-name: sofle_choc_pro_bt_keebart_dongle_xiao
+  - board: nice_nano_v2
+    snippet: keebart-studio-dongle-sofle-bt
+    artifact-name: sofle_choc_pro_bt_keebart_dongle_nicenano
+  - board: seeeduino_xiao_ble
+    snippet: keebart-studio-dongle-piantor-bt
+    artifact-name: piantor_pro_bt_keebart_dongle_xiao
+  - board: nice_nano_v2
+    snippet: keebart-studio-dongle-piantor-bt
+    artifact-name: piantor_pro_bt_keebart_dongle_nicenano

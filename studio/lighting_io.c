@@ -6,10 +6,14 @@ extern void kdg_zmk_peer(uint32_t release,const uint8_t in[72]);
 #include "runtime.h"
 #include "render.h"
 #include "frames.h"
+#include "display_sync.h"
 #include "physical/physical.h"
+#include <stddef.h>
 #include <zephyr/kernel.h>
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
 #include <zephyr/drivers/led_strip.h>
 #include <drivers/ext_power.h>
+#endif
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -21,8 +25,10 @@ extern void kdg_zmk_peer(uint32_t release,const uint8_t in[72]);
 #include <zmk/events/activity_state_changed.h>
 #define KS_LED_UUID BT_UUID_128_ENCODE(0xa56f8b22, 0x1605, 0x4f65, 0x9479, 0x6b6565626172)
 #define KS_SERVICE_UUID BT_UUID_128_ENCODE(0xa56f8b21, 0x1605, 0x4f65, 0x9479, 0x6b6565626172)
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
 static const struct device *const strip = DEVICE_DT_GET(DT_CHOSEN(zmk_underglow));
 static const struct device *const power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
+#endif
 K_SEM_DEFINE(lighting_wake, 0, 1);
 static atomic_t refresh_output;
 void ks_lighting_wake(void){k_sem_give(&lighting_wake);}
@@ -46,6 +52,7 @@ void ks_led_test_set(uint8_t channel) {
     kslt_set(&led_test,channel,k_uptime_get_32(),true);
     k_mutex_unlock(&led_test_mutex);k_sem_give(&lighting_wake);
 }
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
 static bool show(const uint8_t colors[KS_HALF_LEDS][3]) {
     BUILD_ASSERT(DT_PROP(DT_CHOSEN(zmk_underglow), chain_length) == KS_HALF_LEDS);
     struct led_rgb pixels[KS_HALF_LEDS];
@@ -73,119 +80,171 @@ static bool show(const uint8_t colors[KS_HALF_LEDS][3]) {
     }
     return led_strip_update_rgb(strip,pixels,KS_HALF_LEDS)==0;
 }
+#endif
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
+#ifndef CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS
+#define CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS 1
+#endif
+#define KS_SPLIT_PEERS CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS
 static struct bt_uuid_128 led_uuid = BT_UUID_INIT_128(KS_LED_UUID);
 /* This existing ZMK symbol identifies the bonded split peripheral, excluding host BLE links. */
 extern int peripheral_slot_index_for_conn(struct bt_conn *);
 extern bool keebart_split_ready(struct bt_conn *);
-// Only the lighting thread owns/refcounts peer and starts GATT operations.
+// Only the lighting thread owns/refcounts peers and starts GATT operations.
 // Bluetooth callbacks publish bounded results and never allocate TX buffers.
-static struct bt_conn *peer;
-static atomic_ptr_t callback_peer;
-static atomic_t candidate_handle, reading_release;
-static int64_t release_retry, release_deadline, discovery_deadline, discovery_retry, mtu_retry;
-static atomic_t handle;
-static atomic_t peer_version;
-static atomic_t peer_schema;
-static struct bt_gatt_read_params release_read;
-void ks_peer_release(uint8_t out[12]) {
-    uint32_t version=(uint32_t)atomic_get(&peer_version);
+struct ks_peer_link {
+    struct bt_conn *conn;
+    atomic_ptr_t callback_peer;
+    atomic_t candidate_handle, reading_release, discovering, mtu_requested;
+    atomic_t handle, version, schema, role;
+    int64_t release_retry, release_deadline, discovery_deadline, discovery_retry, mtu_retry, parameter_retry;
+    struct bt_gatt_read_params release_read;
+    struct bt_gatt_discover_params discovery;
+    struct bt_gatt_exchange_params mtu_exchange;
+    uint8_t previous_colors[KS_HALF_LEDS][3];
+    uint8_t previous_power[12];
+    uint8_t previous_test;
+    int64_t sent, power_sent, test_sent;
+    uint16_t sequence;
+    bool frame_sent;
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+    uint8_t previous_display[KS_DISPLAY_SYNC_SIZE];
+    bool display_sent;
+#endif
+};
+static struct ks_peer_link peers[KS_SPLIT_PEERS];
+static void ks_peer_release_for_role(uint8_t role, uint8_t out[12]) {
     memset(out,0,12);
-    if(!version) return;
-    keebart_release(out,KS_MODEL_ID,2,8);
-    out[11]=(uint8_t)atomic_get(&peer_schema);
-    for(unsigned i=0;i<4;i++)out[4+i]=(uint8_t)(version>>(8*i));
-    if(version!=(uint32_t)atomic_get(&peer_version)) memset(out,0,12);
+    for (unsigned s = 0; s < KS_SPLIT_PEERS; s++) {
+        struct ks_peer_link *l = &peers[s];
+        uint32_t version = (uint32_t)atomic_get(&l->version);
+        uint8_t peer_role = (uint8_t)atomic_get(&l->role);
+        uint8_t schema = (uint8_t)atomic_get(&l->schema);
+        if (!version || peer_role != role) continue;
+        keebart_release(out,KS_MODEL_ID,peer_role,8);
+        out[11] = schema;
+        for(unsigned i=0;i<4;i++)out[4+i]=(uint8_t)(version>>(8*i));
+        if(version!=(uint32_t)atomic_get(&l->version) || peer_role!=(uint8_t)atomic_get(&l->role)) {
+            memset(out,0,12);
+            continue;
+        }
+        return;
+    }
+}
+void ks_peer_release_at(uint8_t index, uint8_t out[12]) {
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+    if (index == 0) ks_peer_release_for_role(1, out);
+    else if (index == 1) ks_peer_release_for_role(2, out);
+    else memset(out, 0, 12);
+#else
+    if (index == 0) ks_peer_release_for_role(2, out);
+    else memset(out, 0, 12);
+#endif
+}
+void ks_peer_release(uint8_t out[12]) { ks_peer_release_at(0, out); }
+static bool peer_role_accepted(const uint8_t *data) {
+    if (keebart_release_matches(data, 12, KS_MODEL_ID, 2)) return true;
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+    if (keebart_release_matches(data, 12, KS_MODEL_ID, 1)) return true;
+#endif
+    return false;
 }
 static uint8_t release_received(struct bt_conn *conn,uint8_t err,struct bt_gatt_read_params *params,
                                const void *data,uint16_t length) {
-    if(conn!=atomic_ptr_get(&callback_peer)) return BT_GATT_ITER_STOP;
-    if(!err && data && length>=12 && keebart_release_matches(data,12,KS_MODEL_ID,2)) {
+    struct ks_peer_link *l = (struct ks_peer_link *)((uint8_t *)params - offsetof(struct ks_peer_link, release_read));
+    if(conn!=atomic_ptr_get(&l->callback_peer)) return BT_GATT_ITER_STOP;
+    if(!err && data && length>=12 && peer_role_accepted(data)) {
         const uint8_t *p=data;
         uint32_t version=(uint32_t)p[4]|((uint32_t)p[5]<<8)|((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
-        atomic_set(&peer_schema,p[11]);atomic_set(&peer_version,version);
+        atomic_set(&l->role,p[10]);atomic_set(&l->schema,p[11]);atomic_set(&l->version,version);
         if(length==84 && keebart_bt_peer_compatible(version,p[11]))kdg_zmk_peer(version,p+12);
     }
-    atomic_clear(&reading_release);
+    atomic_clear(&l->reading_release);
     k_sem_give(&lighting_wake);
     return BT_GATT_ITER_STOP;
 }
-
-static atomic_t discovering;
-static struct bt_gatt_discover_params discovery;
-static atomic_t mtu_requested;
-static int64_t parameter_retry;
 static void mtu_exchanged(struct bt_conn *conn, uint8_t err,
                           struct bt_gatt_exchange_params *params) {
-    if (conn == atomic_ptr_get(&callback_peer)) {
-        if(err)atomic_clear(&mtu_requested);
+    struct ks_peer_link *l = (struct ks_peer_link *)((uint8_t *)params - offsetof(struct ks_peer_link, mtu_exchange));
+    if (conn == atomic_ptr_get(&l->callback_peer)) {
+        if(err)atomic_clear(&l->mtu_requested);
         k_sem_give(&lighting_wake);
     }
 }
-static struct bt_gatt_exchange_params mtu_exchange = {.func = mtu_exchanged};
 static uint8_t found(struct bt_conn *conn, const struct bt_gatt_attr *attr,
                      struct bt_gatt_discover_params *params) {
-    if (conn != atomic_ptr_get(&callback_peer))
+    struct ks_peer_link *l = (struct ks_peer_link *)((uint8_t *)params - offsetof(struct ks_peer_link, discovery));
+    if (conn != atomic_ptr_get(&l->callback_peer))
         return BT_GATT_ITER_STOP;
     if (!attr) {
-        atomic_clear(&discovering);
+        atomic_clear(&l->discovering);
         return BT_GATT_ITER_STOP;
     }
     const struct bt_gatt_chrc *ch = attr->user_data;
     if (bt_uuid_cmp(ch->uuid, &led_uuid.uuid) == 0) {
         // Do not issue a read from the Bluetooth RX callback: allocating an
         // ATT TX buffer here can wait for this same thread to release buffers.
-        atomic_set(&candidate_handle, ch->value_handle);
+        atomic_set(&l->candidate_handle, ch->value_handle);
         k_sem_give(&lighting_wake);
-        atomic_clear(&discovering);
+        atomic_clear(&l->discovering);
         return BT_GATT_ITER_STOP;
     }
     return BT_GATT_ITER_CONTINUE;
 }
-static void find_peer(struct bt_conn *conn, void *arg) {
+static void find_peers(struct bt_conn *conn, void *arg) {
+    struct bt_conn **slots = arg;
     struct bt_conn_info info;
-    if (!*(struct bt_conn **)arg && !bt_conn_get_info(conn, &info) &&
-        info.state == BT_CONN_STATE_CONNECTED && bt_conn_get_security(conn) >= BT_SECURITY_L2 &&
-        peripheral_slot_index_for_conn(conn) >= 0 && keebart_split_ready(conn))
-        *(struct bt_conn **)arg = bt_conn_ref(conn);
+    int slot = peripheral_slot_index_for_conn(conn);
+    if (slot >= 0 && slot < KS_SPLIT_PEERS && !slots[slot] &&
+        !bt_conn_get_info(conn, &info) && info.state == BT_CONN_STATE_CONNECTED &&
+        bt_conn_get_security(conn) >= BT_SECURITY_L2 && keebart_split_ready(conn))
+        slots[slot] = bt_conn_ref(conn);
 }
-static bool maintain_peer(bool streaming) {
-    struct bt_conn *next = NULL;
-    bt_conn_foreach(BT_CONN_TYPE_LE, find_peer, &next);
-    bool changed = next != peer;
+static bool maintain_link(struct ks_peer_link *l, struct bt_conn *next, bool streaming) {
+    bool changed = next != l->conn;
     if (changed) {
         kdg_zmk_add(KDG_SPLIT,next!=NULL,0);
-        atomic_ptr_set(&callback_peer,NULL);
-        atomic_clear(&peer_version);atomic_clear(&peer_schema);
-        if (peer) {
-            if (atomic_get(&discovering))
-                bt_gatt_cancel(peer, &discovery);
-            bt_gatt_cancel(peer, &mtu_exchange);
-            bt_gatt_cancel(peer, &release_read);
-            bt_conn_unref(peer);
+        atomic_ptr_set(&l->callback_peer,NULL);
+        atomic_clear(&l->version);atomic_clear(&l->schema);atomic_clear(&l->role);
+        if (l->conn) {
+            if (atomic_get(&l->discovering))
+                bt_gatt_cancel(l->conn, &l->discovery);
+            bt_gatt_cancel(l->conn, &l->mtu_exchange);
+            bt_gatt_cancel(l->conn, &l->release_read);
+            bt_conn_unref(l->conn);
         }
-        peer = next;
-        atomic_clear(&candidate_handle);atomic_clear(&reading_release);
-        release_retry=release_deadline=discovery_deadline=discovery_retry=mtu_retry=0;
-        atomic_ptr_set(&callback_peer,peer);
-        atomic_clear(&mtu_requested);
-        parameter_retry = 0;
-        atomic_clear(&handle);
-        atomic_clear(&discovering);
-        memset(&discovery, 0, sizeof(discovery));
+        l->conn = next;
+        atomic_clear(&l->candidate_handle);atomic_clear(&l->reading_release);
+        l->release_retry=l->release_deadline=l->discovery_deadline=l->discovery_retry=l->mtu_retry=0;
+        atomic_ptr_set(&l->callback_peer,l->conn);
+        atomic_clear(&l->mtu_requested);
+        l->parameter_retry = 0;
+        atomic_clear(&l->handle);
+        atomic_clear(&l->discovering);
+        memset(&l->discovery, 0, sizeof(l->discovery));
+        l->mtu_exchange.func = mtu_exchanged;
+        l->frame_sent = false;
+        l->power_sent = 0;
+        l->previous_test = 0;
+        l->test_sent = 0;
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+        memset(l->previous_display, 0, sizeof(l->previous_display));
+        l->display_sent = false;
+#endif
     } else if (next)
         bt_conn_unref(next);
-    if (!peer)
+    if (!l->conn)
         return changed;
     int64_t now=k_uptime_get();
-    if (!atomic_get(&mtu_requested) && now>=mtu_retry) {
-        int err = bt_gatt_exchange_mtu(peer, &mtu_exchange);
-        atomic_set(&mtu_requested,!err || err==-EALREADY);
-        mtu_retry=now+1000;
+    if (!atomic_get(&l->mtu_requested) && now>=l->mtu_retry) {
+        l->mtu_exchange.func = mtu_exchanged;
+        int err = bt_gatt_exchange_mtu(l->conn, &l->mtu_exchange);
+        atomic_set(&l->mtu_requested,!err || err==-EALREADY);
+        l->mtu_retry=now+1000;
     }
     // Serialize our own startup as well: discovery starts only after the MTU
     // transaction has completed, never alongside native split subscriptions.
-    if (bt_gatt_get_mtu(peer)<7+KS_HALF_LEDS*3) return changed;
+    if (bt_gatt_get_mtu(l->conn)<7+KS_HALF_LEDS*3) return changed;
     // Keep the split radio responsive while LEDs are running, then restore
     // ZMK's power-saving latency when lighting is off or the keyboard sleeps.
     struct bt_conn_info info;
@@ -193,48 +252,66 @@ static bool maintain_peer(bool streaming) {
     // the first layer/indicator update responsive even from a fully dark layer.
     unsigned latency = streaming ? 0 : zmk_activity_get_state()==ZMK_ACTIVITY_ACTIVE ?
         MIN(3,CONFIG_ZMK_SPLIT_BLE_PREF_LATENCY) : CONFIG_ZMK_SPLIT_BLE_PREF_LATENCY;
-    if (k_uptime_get() >= parameter_retry && !bt_conn_get_info(peer, &info) &&
+    if (k_uptime_get() >= l->parameter_retry && !bt_conn_get_info(l->conn, &info) &&
         info.le.latency != latency) {
-        bt_conn_le_param_update(peer, BT_LE_CONN_PARAM(CONFIG_ZMK_SPLIT_BLE_PREF_INT,
-                                                       CONFIG_ZMK_SPLIT_BLE_PREF_INT, latency,
-                                                       CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT));
-        parameter_retry = k_uptime_get() + 2000;
+        bt_conn_le_param_update(l->conn, BT_LE_CONN_PARAM(CONFIG_ZMK_SPLIT_BLE_PREF_INT,
+                                                          CONFIG_ZMK_SPLIT_BLE_PREF_INT, latency,
+                                                          CONFIG_ZMK_SPLIT_BLE_PREF_TIMEOUT));
+        l->parameter_retry = k_uptime_get() + 2000;
     }
-    if (atomic_get(&discovering) && now>=discovery_deadline) {
-        bt_gatt_cancel(peer,&discovery);atomic_clear(&discovering);
-        discovery_retry=now+1000;
+    if (atomic_get(&l->discovering) && now>=l->discovery_deadline) {
+        bt_gatt_cancel(l->conn,&l->discovery);atomic_clear(&l->discovering);
+        l->discovery_retry=now+1000;
     }
-    if (!atomic_get(&candidate_handle) && now>=discovery_retry) {
-        if (atomic_cas(&discovering, 0, 1)) {
-            discovery_deadline=now+3000;discovery_retry=now+1000;
-            discovery = (struct bt_gatt_discover_params){.uuid = &led_uuid.uuid,
-                                                         .func = found,
-                                                         .start_handle = 1,
-                                                         .end_handle = 0xffff,
-                                                         .type = BT_GATT_DISCOVER_CHARACTERISTIC};
-            if (bt_gatt_discover(peer, &discovery))
-                atomic_clear(&discovering);
+    if (!atomic_get(&l->candidate_handle) && now>=l->discovery_retry) {
+        if (atomic_cas(&l->discovering, 0, 1)) {
+            l->discovery_deadline=now+3000;l->discovery_retry=now+1000;
+            l->discovery = (struct bt_gatt_discover_params){.uuid = &led_uuid.uuid,
+                                                            .func = found,
+                                                            .start_handle = 1,
+                                                            .end_handle = 0xffff,
+                                                            .type = BT_GATT_DISCOVER_CHARACTERISTIC};
+            if (bt_gatt_discover(l->conn, &l->discovery))
+                atomic_clear(&l->discovering);
         }
     }
-    if (atomic_get(&reading_release) && now>=release_deadline) {
-        bt_gatt_cancel(peer,&release_read);atomic_clear(&reading_release);
-        release_retry=now+250;
+    if (atomic_get(&l->reading_release) && now>=l->release_deadline) {
+        bt_gatt_cancel(l->conn,&l->release_read);atomic_clear(&l->reading_release);
+        l->release_retry=now+250;
     }
-    if (atomic_get(&candidate_handle) && !atomic_get(&peer_version)
-        && !atomic_get(&reading_release) && now>=release_retry) {
-        memset(&release_read,0,sizeof(release_read));
-        release_read.func=release_received;release_read.handle_count=1;
-        release_read.single.handle=atomic_get(&candidate_handle);
-        atomic_set(&reading_release,1);release_deadline=now+3000;release_retry=now+250;
-        if (bt_gatt_read(peer,&release_read))atomic_clear(&reading_release);
+    if (atomic_get(&l->candidate_handle) && !atomic_get(&l->version)
+        && !atomic_get(&l->reading_release) && now>=l->release_retry) {
+        memset(&l->release_read,0,sizeof(l->release_read));
+        l->release_read.func=release_received;l->release_read.handle_count=1;
+        l->release_read.single.handle=atomic_get(&l->candidate_handle);
+        atomic_set(&l->reading_release,1);l->release_deadline=now+3000;l->release_retry=now+250;
+        if (bt_gatt_read(l->conn,&l->release_read))atomic_clear(&l->reading_release);
     }
-    if (keebart_bt_peer_compatible((uint32_t)atomic_get(&peer_version),(uint8_t)atomic_get(&peer_schema)))
-        atomic_set(&handle,atomic_get(&candidate_handle));
+    if (keebart_bt_peer_compatible((uint32_t)atomic_get(&l->version),(uint8_t)atomic_get(&l->schema)))
+        atomic_set(&l->handle,atomic_get(&l->candidate_handle));
+    return changed;
+}
+static bool maintain_peers(bool streaming) {
+    struct bt_conn *next[KS_SPLIT_PEERS] = {0};
+    bt_conn_foreach(BT_CONN_TYPE_LE, find_peers, next);
+    bool changed = false;
+    for (unsigned s = 0; s < KS_SPLIT_PEERS; s++)
+        changed |= maintain_link(&peers[s], next[s], streaming);
     return changed;
 }
 extern void ks_power_packet(uint8_t out[12]);
-static bool send_frame(const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence) {
-    if (!peer || !atomic_get(&handle) || bt_gatt_get_mtu(peer)<7+KS_HALF_LEDS*3)
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+extern bool ks_display_sync_packet(uint8_t out[KS_DISPLAY_SYNC_SIZE]);
+static bool send_link_display(struct ks_peer_link *l, const uint8_t packet[KS_DISPLAY_SYNC_SIZE]) {
+    if (!l->conn || !atomic_get(&l->handle) || (uint8_t)atomic_get(&l->role) != 1 ||
+        bt_gatt_get_mtu(l->conn) < 3 + KS_DISPLAY_SYNC_SIZE)
+        return false;
+    return bt_gatt_write_without_response(l->conn, atomic_get(&l->handle), packet,
+                                          KS_DISPLAY_SYNC_SIZE, false) == 0;
+}
+#endif
+static bool send_link_frame(struct ks_peer_link *l, const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence) {
+    if (!l->conn || !atomic_get(&l->handle) || bt_gatt_get_mtu(l->conn)<7+KS_HALF_LEDS*3)
         return false;
     // Wait for the full-frame MTU. Sending six startup fragments can exhaust
     // the ATT pool while ZMK is still establishing its key subscriptions.
@@ -242,8 +319,8 @@ static bool send_frame(const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence)
     // negotiated MTU even during connection setup; never overrun the link.
     for (unsigned start = 0; start < KS_HALF_LEDS;) {
         uint8_t packet[KS_FRAME_PACKET_SIZE];
-        size_t len = ks_frame_packet(colors, sequence, start, bt_gatt_get_mtu(peer), packet);
-        if (!len || bt_gatt_write_without_response(peer, atomic_get(&handle), packet, len, false))
+        size_t len = ks_frame_packet(colors, sequence, start, bt_gatt_get_mtu(l->conn), packet);
+        if (!len || bt_gatt_write_without_response(l->conn, atomic_get(&l->handle), packet, len, false))
             return false;
         start += packet[3];
     }
@@ -252,6 +329,11 @@ static bool send_frame(const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence)
 #else
 static struct ks_frames frames;
 K_MUTEX_DEFINE(frame_mutex);
+__attribute__((weak)) bool ks_display_sync_receive(const uint8_t *packet, unsigned len) {
+    (void)packet;
+    (void)len;
+    return true;
+}
 static void disconnected(struct bt_conn *conn, uint8_t reason) {
     // A restarted central begins a new sequence. Do not reject its first frames
     // as older than the previous connection's counter.
@@ -281,6 +363,10 @@ static ssize_t receive(struct bt_conn *conn, const struct bt_gatt_attr *attr, co
         extern bool ks_power_receive(const uint8_t *,unsigned);
         k_mutex_unlock(&frame_mutex);return ks_power_receive(packet,len)?len:BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
     }
+    if(len==KS_DISPLAY_SYNC_SIZE&&packet[0]=='D'&&packet[1]=='S'){
+        k_mutex_unlock(&frame_mutex);
+        return ks_display_sync_receive(packet,len)?len:BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+    }
     int result = ks_frame_receive(&frames, buf, len, k_uptime_get());
     k_mutex_unlock(&frame_mutex);
     if (result == 1)
@@ -289,7 +375,7 @@ static ssize_t receive(struct bt_conn *conn, const struct bt_gatt_attr *attr, co
 }
 static ssize_t read_release(struct bt_conn *conn,const struct bt_gatt_attr *attr,void *buf,
                             uint16_t length,uint16_t offset) {
-    uint8_t record[84];keebart_release(record,KS_MODEL_ID,2,8);kdg_zmk_summary(record+12);
+    uint8_t record[84];keebart_release(record,KS_MODEL_ID,KS_ROLE,8);kdg_zmk_summary(record+12);
     return bt_gatt_attr_read(conn,attr,buf,length,offset,record,sizeof(record));
 }
 BT_GATT_SERVICE_DEFINE(keebart_led_service,
@@ -300,18 +386,13 @@ BT_GATT_SERVICE_DEFINE(keebart_led_service,
 #endif
 static void run(void *a, void *b, void *c) {
     k_sleep(K_MSEC(1500));
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
     if (!device_is_ready(strip) || !device_is_ready(power))
         return;
     uint8_t previous[KS_HALF_LEDS][3] = {0};
     bool shown=show(previous);
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
-    uint8_t previous_right[KS_HALF_LEDS][3] = {0};
-    int64_t sent = 0;
-    uint16_t sequence = 0;
-    bool right_sent = false;
-    uint8_t previous_test=0;int64_t test_sent=0;
-    uint8_t previous_power[12]={0};int64_t power_sent=0;
-#else
+#endif
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO)
     k_mutex_lock(&frame_mutex, K_FOREVER);
     // A frame may already have arrived during device startup.
     if (!frames.has_display){
@@ -329,29 +410,51 @@ static void run(void *a, void *b, void *c) {
         bool lit=any_color(&all[0][0],sizeof(all));
         bool streaming = (dynamic && lit) || test!=0;
         uint8_t policy[12];ks_power_packet(policy);
-        if (maintain_peer(streaming)){right_sent=false;power_sent=0;}
-        if(peer&&atomic_get(&handle)&&(memcmp(policy,previous_power,12)||!power_sent)){
-            if(!bt_gatt_write_without_response(peer,atomic_get(&handle),policy,12,false)){memcpy(previous_power,policy,12);power_sent=k_uptime_get();}
-        }
-        if(peer && atomic_get(&handle) && (test || previous_test) &&
-            (test!=previous_test || k_uptime_get()-test_sent>=500)) {
-            uint8_t command[4]={'L','T',1,test};
-            if(!bt_gatt_write_without_response(peer,atomic_get(&handle),command,4,false)) {
-                previous_test=test;test_sent=k_uptime_get();
-            }
-        }
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+        uint8_t display_packet[KS_DISPLAY_SYNC_SIZE];
+        bool has_display = ks_display_sync_packet(display_packet);
+#endif
+        maintain_peers(streaming);
         for (unsigned i = 0; i < KS_HALF_LEDS; i++) {
             memcpy(colors[i], all[ks_led_positions[i]], 3);
             memcpy(right[i], all[ks_led_positions[i + KS_HALF_LEDS]], 3);
         }
-        if ((!right_sent || memcmp(previous_right, right, sizeof(right)) ||
-             (any_color(&right[0][0],sizeof(right)) && k_uptime_get() - sent >= 500)) &&
-            send_frame(right, ++sequence)) {
-            // Failed/discovery-pending transmissions retry on the next frame,
-            // rather than falsely caching success and waiting 500 ms.
-            memcpy(previous_right, right, sizeof(right));
-            sent = k_uptime_get();
-            right_sent = true;
+        for (unsigned s = 0; s < KS_SPLIT_PEERS; s++) {
+            struct ks_peer_link *l = &peers[s];
+            uint16_t h = (uint16_t)atomic_get(&l->handle);
+            uint8_t role = (uint8_t)atomic_get(&l->role);
+            if (!l->conn || !h) continue;
+            if (memcmp(policy,l->previous_power,12) || !l->power_sent) {
+                if (!bt_gatt_write_without_response(l->conn,h,policy,12,false)) {
+                    memcpy(l->previous_power,policy,12);l->power_sent=k_uptime_get();
+                }
+            }
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+            if (role == 1 && has_display &&
+                (!l->display_sent || memcmp(display_packet, l->previous_display, KS_DISPLAY_SYNC_SIZE))) {
+                if (send_link_display(l, display_packet)) {
+                    memcpy(l->previous_display, display_packet, KS_DISPLAY_SYNC_SIZE);
+                    l->display_sent = true;
+                }
+            }
+#endif
+            if ((test || l->previous_test) && (test!=l->previous_test || k_uptime_get()-l->test_sent>=500)) {
+                uint8_t command[4]={'L','T',1,test};
+                if (!bt_gatt_write_without_response(l->conn,h,command,4,false)) {
+                    l->previous_test=test;l->test_sent=k_uptime_get();
+                }
+            }
+            const uint8_t (*half)[3] = (role == 1) ? colors : right;
+            if (role != 1 && role != 2) continue;
+            if ((!l->frame_sent || memcmp(l->previous_colors, half, sizeof(l->previous_colors)) ||
+                 (any_color(&half[0][0],sizeof(l->previous_colors)) && k_uptime_get() - l->sent >= 500)) &&
+                send_link_frame(l, half, ++l->sequence)) {
+                // Failed/discovery-pending transmissions retry on the next frame,
+                // rather than falsely caching success and waiting 500 ms.
+                memcpy(l->previous_colors, half, sizeof(l->previous_colors));
+                l->sent = k_uptime_get();
+                l->frame_sent = true;
+            }
         }
 #else
         k_mutex_lock(&frame_mutex, K_FOREVER);
@@ -360,6 +463,7 @@ static void run(void *a, void *b, void *c) {
         k_mutex_unlock(&frame_mutex);
         extern uint8_t ks_power_factor(void);if(!ks_power_factor())memset(colors,0,sizeof(colors));
 #endif
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
         static uint8_t shown_test,shown_flags;
         bool force=atomic_set(&refresh_output,0)!=0;
         uint8_t current_test=test_channel();
@@ -369,6 +473,7 @@ static void run(void *a, void *b, void *c) {
                 memcpy(previous, colors, sizeof(colors));
             }
         }
+#endif
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
         k_sem_take(&lighting_wake, K_MSEC(dynamic || test ? 50 : 250));
 #else

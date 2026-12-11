@@ -23,7 +23,13 @@
 #if !defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 #error "Studio USB configuration belongs on the central half"
 #endif
+#if defined(CONFIG_KEEBART_STUDIO_DONGLE)
+BUILD_ASSERT(CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS == 2,
+             "Dongle central requires two split peripheral slots");
+BUILD_ASSERT(CONFIG_BT_MAX_PAIRED >= 7, "Retain space for five hosts and both split peripherals");
+#else
 BUILD_ASSERT(CONFIG_BT_MAX_PAIRED >= 6, "Retain space for five hosts and the split peer");
+#endif
 #else
 #define KS_STORAGE_START 0xec000
 #define KS_STORAGE_SIZE 0x8000
@@ -41,9 +47,17 @@ BUILD_ASSERT(CONFIG_SETTINGS_NVS_SECTOR_COUNT == KS_STORAGE_SECTORS &&
              CONFIG_SETTINGS_NVS_SECTOR_SIZE_MULT == 1 &&
              DT_PROP(DT_NODELABEL(flash0), erase_block_size) == 4096,
              "Do not change the persistent NVS sector geometry");
+#if defined(CONFIG_KEEBART_STUDIO_DONGLE)
+BUILD_ASSERT((DT_REG_ADDR(DT_NODELABEL(code_partition)) == 0x26000 ||
+              DT_REG_ADDR(DT_NODELABEL(code_partition)) == 0x27000) &&
+             DT_REG_ADDR(DT_NODELABEL(code_partition)) +
+                 DT_REG_SIZE(DT_NODELABEL(code_partition)) == KS_STORAGE_START,
+             "Dongle application must not overlap SoftDevice or persistent storage");
+#else
 BUILD_ASSERT(DT_REG_ADDR(DT_NODELABEL(code_partition)) == 0x26000 &&
              DT_REG_SIZE(DT_NODELABEL(code_partition)) == KS_STORAGE_START - 0x26000,
              "Application must not overlap SoftDevice or persistent storage");
+#endif
 BUILD_ASSERT(DT_REG_ADDR(DT_NODELABEL(boot_partition)) == 0xf4000,
              "Keep the recovery bootloader outside application and settings writes");
 BUILD_ASSERT(CONFIG_BT_ID_MAX == 1, "Preserve the existing Bluetooth identity index");

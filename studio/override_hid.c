@@ -34,7 +34,7 @@ void ks_indicator_sync_state(void){
         ks_lighting_wake();
     }
 }
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY)
+#if IS_ENABLED(CONFIG_ZMK_DISPLAY) || IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
 #include "display_event.h"
 static uint8_t display_last_mods;
 static bool display_last_caps_word;
