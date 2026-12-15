@@ -79,7 +79,8 @@ static const struct ksl_io locale_io;
 static void locale_schedule(void);
 static bool locale_text(void *ctx,uint32_t c){(void)ctx;bool accepted=ksl_text(&locale_runtime,state.active.locales,c,k_uptime_get(),&locale_io);locale_schedule();return accepted;}
 static void locale_unicode(void *ctx,uint32_t c){(void)ctx;ksl_emit_unicode(&locale_runtime,state.active.locales,c,k_uptime_get(),&locale_io);locale_schedule();}
-static const struct ksl_io locale_io={.trace=timing_event,.unicode=locale_unicode,.tap=locale_tap,.sequence=locale_sequence,.character=locale_character,.cancel_typing=locale_cancel_typing,.action=locale_action,.mods=locale_mods,.locks=locale_locks,.prepare=locale_prepare,.wait=locale_pause,.replay=locale_replay,.hand=locale_hand,.stroke=locale_stroke,.lookup=locale_lookup,.layer=locale_get_layer,.override=locale_override,.note=locale_repeat_note,.clear_weak=locale_clear_weak};
+static uint16_t locale_dance_output(void *ctx,unsigned pos){(void)ctx;return kd_resolved_output(&dances,pos);}
+static const struct ksl_io locale_io={.trace=timing_event,.unicode=locale_unicode,.tap=locale_tap,.sequence=locale_sequence,.character=locale_character,.cancel_typing=locale_cancel_typing,.action=locale_action,.mods=locale_mods,.locks=locale_locks,.prepare=locale_prepare,.wait=locale_pause,.replay=locale_replay,.hand=locale_hand,.stroke=locale_stroke,.lookup=locale_lookup,.layer=locale_get_layer,.override=locale_override,.note=locale_repeat_note,.clear_weak=locale_clear_weak,.dance_output=locale_dance_output};
 uint16_t ks_locale_tap_delay(uint16_t code){return ksl_tap_delay(state.active.locales,ksl_binding(state.active.locales,locale_runtime.active,code));}
 unsigned ks_locale_computer(void){return locale_runtime.active;}
 bool ks_locale_character_press(uint16_t source,uint16_t code,uint8_t mods){return ksl_character_press(&locale_runtime,state.active.locales,source,code,mods,(host_locks&2)!=0,&locale_io);}

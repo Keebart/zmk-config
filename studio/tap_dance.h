@@ -23,3 +23,4 @@ void kd_tick(struct kd_engine *, int64_t, kd_emit, void *);
 void kd_cancel(struct kd_engine *, kd_emit, void *);
 bool kd_busy(const struct kd_engine *);
 int64_t kd_deadline(const struct kd_engine *);
+uint16_t kd_resolved_output(const struct kd_engine *, unsigned);

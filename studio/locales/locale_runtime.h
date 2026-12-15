@@ -30,6 +30,7 @@ struct ksl_io {
     // Clears stale weak typing modifiers before direct Character/Unicode output.
     void (*clear_weak)(void *);
     void (*trace)(unsigned,unsigned,uint16_t,int64_t);
+    uint16_t (*dance_output)(void *,unsigned); // resolved output of an active Tap Dance at pos
 };
 struct ksl_held {
     unsigned position;

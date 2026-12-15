@@ -87,3 +87,7 @@ int64_t kd_deadline(const struct kd_engine *e) {
     for(unsigned i=0;i<KD_ACTIVE;i++)if(e->states[i].used && !e->states[i].resolved && e->states[i].due<at)at=e->states[i].due;
     return at;
 }
+uint16_t kd_resolved_output(const struct kd_engine *e, unsigned position) {
+    for(unsigned i=0;i<KD_ACTIVE;i++)if(e->states[i].used && e->states[i].position==position && e->states[i].resolved)return e->states[i].output;
+    return 0;
+}

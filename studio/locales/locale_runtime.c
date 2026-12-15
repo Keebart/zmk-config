@@ -368,11 +368,17 @@ static bool layer_hold(const uint8_t *p,uint16_t code){return ex_layer_hold(code
 static bool immediate_release_code(uint16_t code){
     return ksl_character(code)||ksl_shortcut(code)||(code>=4&&code<=0xdf)||(code>=0x104&&code<=0x1fff&&(code&255)>=4&&(code&255)<=0xdf);
 }
-static bool immediate_release_active(const struct ksl_runtime *r,unsigned pos){
+static bool immediate_release_active(const struct ksl_runtime *r,unsigned pos,const struct ksl_io *io){
     for(unsigned i=0;i<KSL_HELD;i++){
         const struct ksl_held *h=&r->held[i];
         if(!h->used||h->position!=pos)continue;
-        if(!h->hold)return immediate_release_code(h->code);
+        if(!h->hold){
+            if(h->code>=0x5700&&h->code<0x5720&&io&&io->dance_output){
+                uint16_t out=io->dance_output(io->context,pos);
+                return out!=0&&immediate_release_code(out);
+            }
+            return immediate_release_code(h->code);
+        }
         if(h->tap_active)return immediate_release_code(h->tap);
         if(h->resolved)return immediate_release_code(h->hold);
         return false;
@@ -383,9 +389,9 @@ static bool immediate_release_active(const struct ksl_runtime *r,unsigned pos){
     }
     return false;
 }
-static bool immediate_release(const struct ksl_runtime *r,unsigned pos){
+static bool immediate_release(const struct ksl_runtime *r,unsigned pos,const struct ksl_io *io){
     for(unsigned i=0;i<r->deferred_count;i++)if(r->deferred[i].position==pos)return false;
-    return immediate_release_active(r,pos);
+    return immediate_release_active(r,pos,io);
 }
 static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
     if(r->draining)return;
@@ -403,7 +409,7 @@ static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mod
                 if(!e.down){
                     bool prior=false;
                     for(unsigned j=0;j<i;j++)if(r->deferred[j].position==e.position){prior=true;break;}
-                    if(!prior&&immediate_release_active(r,e.position)){
+                    if(!prior&&immediate_release_active(r,e.position,io)){
                         uint16_t rel=e.code;
                         for(unsigned k=0;k<KSL_HELD;k++)if(r->held[k].used&&r->held[k].position==e.position){rel=r->held[k].code;break;}
                         remove_deferred(r,i);
@@ -493,7 +499,7 @@ bool ksl_event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t code
         // hold-tap is undecided so normal key rolls never hold keys down long
         // enough to trigger OS key repeat. Modifiers, layers and queued keys
         // stay ordered behind the pending hold-tap.
-        if(!down&&immediate_release(r,pos))return event(r,p,pos,code,false,now,mods,caps,io,false,false);
+        if(!down&&immediate_release(r,pos,io))return event(r,p,pos,code,false,now,mods,caps,io,false,false);
         // Resolve an overloaded queue as a hold; never drop a release edge.
         while(r->deferred_count==KSL_DEFERRED){
             struct ksl_held *h=pending(r);if(h)hold_start(r,h,p,now,mods,caps,io,KST_FORCED);
