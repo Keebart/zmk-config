@@ -1,5 +1,6 @@
 #pragma once
 #include "locale.h"
+#include "timing.h"
 #include "extended_runtime.h"
 #define KSL_HELD 32
 #define KSL_DEFERRED 64
@@ -28,6 +29,7 @@ struct ksl_io {
     void (*note)(void *,uint16_t,uint8_t);
     // Clears stale weak typing modifiers before direct Character/Unicode output.
     void (*clear_weak)(void *);
+    void (*trace)(unsigned,unsigned,uint16_t,int64_t);
 };
 struct ksl_held {
     unsigned position;

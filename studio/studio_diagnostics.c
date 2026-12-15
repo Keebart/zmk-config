@@ -48,6 +48,14 @@ void kdg_zmk_handle(const uint8_t in[32],uint8_t out[32]){
     memset(out,0,32);memcpy(out,in,5);
     if(in[0]!='K'||in[1]!='S'||in[2]!=3||in[3]!=21||in[5]||in[6]>1){out[5]=2;return;}
     for(unsigned i=11;i<32;i++)if(in[i]){out[5]=2;return;}
-    uint32_t index=kdg_get(in+7);if(!(in[6]?peer_read(index,out+6):kdg_zmk_read(index,out+6)))out[5]=4;
+    uint32_t index=kdg_get(in+7);
+#ifdef CONFIG_KEEBART_STUDIO_DONGLE
+    if(!in[6] && index==UINT32_MAX-2){
+        extern void ks_display_identities(uint8_t out[24]);
+        ks_display_identities(out+6);
+        return;
+    }
+#endif
+    if(!(in[6]?peer_read(index,out+6):kdg_zmk_read(index,out+6)))out[5]=4;
 }
 #endif

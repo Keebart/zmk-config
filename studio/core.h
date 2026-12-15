@@ -17,7 +17,7 @@
 #define KS_COUNT (KS_TERM_AT + 1)
 #define KS_PALETTE_SIZE (KS_LAYERS * KS_KEYS * 7)
 #define KS_DATA_SIZE (KS_COUNT * 2 + 6 + KS_PALETTE_SIZE + 4 + KM_BYTES + KD_COUNT * 10 + KS_OVERRIDE_COUNT * 10 + KSL_BYTES + KAR_COUNT * 6)
-#define KS_CAPABILITIES 1023
+#define KS_CAPABILITIES 2047 /* bit 10: packed snapshots and CRC-bound delta staging */
 struct ks_config {
     uint32_t version;
     uint32_t generation;

@@ -1,7 +1,7 @@
 """Studio-only readiness bridge for the pinned ZMK split transport.
 
 Lighting must not start its own ATT requests before native discovery and CCC
-acknowledgements finish. Callbacks publish atomics only; no new Bluetooth work.
+acknowledgements finish. Failed split authentication uses bounded retry delays.
 """
 import pathlib,sys
 source=pathlib.Path(sys.argv[1]).read_text()
@@ -11,15 +11,25 @@ def replace(old,new):
  source=source.replace(old,new,1)
 replace('struct peripheral_slot {\n', '''struct peripheral_slot {
     atomic_t keebart_ready;
+    atomic_t ks_auth_retry_at;
+    uint8_t ks_auth_failures;
 ''')
 replace('    struct bt_gatt_discover_params sub_discover_params;\n', '''    struct bt_gatt_discover_params sub_discover_params;
     struct bt_gatt_discover_params sensor_sub_discover_params;
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
+    struct bt_gatt_discover_params battery_sub_discover_params;
+#endif
 ''')
 replace('            slot->sensor_subscribe_params.disc_params = &slot->sub_discover_params;',
         '            slot->sensor_subscribe_params.disc_params = &slot->sensor_sub_discover_params;')
+replace('            slot->batt_lvl_subscribe_params.disc_params = &slot->sub_discover_params;',
+        '            slot->batt_lvl_subscribe_params.disc_params = &slot->battery_sub_discover_params;')
 replace('    slot->subscribe_params.value_handle = 0;\n', '''    slot->subscribe_params.value_handle = 0;
 #if ZMK_KEYMAP_HAS_SENSORS
     slot->sensor_subscribe_params.value_handle = 0;
+#endif
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
+    slot->batt_lvl_subscribe_params.value_handle = 0;
 #endif
 ''')
 needle='int release_peripheral_slot(int index) {'
@@ -65,6 +75,36 @@ replace('    int err = bt_gatt_subscribe(conn, params);', '    int err = bt_gatt
 replace('    return subscribed ? BT_GATT_ITER_STOP : BT_GATT_ITER_CONTINUE;',
         '    if (subscribed) atomic_set_bit(&slot->keebart_ready, 0);\n'
         '    return subscribed ? BT_GATT_ITER_STOP : BT_GATT_ITER_CONTINUE;')
+
+# Keep cooldowns across slot release. A dongle can still connect the other half.
+needle = 'int reserve_peripheral_slot(const bt_addr_le_t *addr) {'
+replace(needle, '''static uint32_t ks_auth_wait(struct peripheral_slot *slot) {
+    uint32_t deadline = atomic_get(&slot->ks_auth_retry_at);
+    if (!deadline) return 0;
+    uint32_t remaining = deadline - k_uptime_get_32();
+    if (remaining && remaining <= 8000) return remaining;
+    atomic_cas(&slot->ks_auth_retry_at, deadline, 0);
+    return 0;
+}
+
+''' + needle)
+replace('        if (peripherals[i].state == PERIPHERAL_SLOT_STATE_OPEN) {',
+        '        if (peripherals[i].state == PERIPHERAL_SLOT_STATE_OPEN && !ks_auth_wait(&peripherals[i])) {')
+replace('    bool has_unconnected = false;', '''    uint32_t retry_ms = 0;
+    bool has_unconnected = false;''')
+replace('''        if (peripherals[i].conn == NULL) {
+            has_unconnected = true;''', '''        if (peripherals[i].conn == NULL) {
+            uint32_t wait = ks_auth_wait(&peripherals[i]);
+            if (wait) {
+                if (!retry_ms || wait < retry_ms) retry_ms = wait;
+                continue;
+            }
+            has_unconnected = true;''')
+replace('    if (!has_unconnected) {', '''    if (!has_unconnected && retry_ms) {
+        k_work_reschedule(&ks_scan_retry_work, K_MSEC(retry_ms));
+        return 0;
+    }
+    if (!has_unconnected) {''')
 
 # Prevent permanent scan deadlock on transient HCI errors or stop_scanning() failures.
 replace(
@@ -142,10 +182,16 @@ replace(
     '\n'
     '    if (err > 0) {\n'
     '        LOG_WRN("Peripheral security failed (%d); disconnecting", err);\n'
+    '        uint32_t delay = 500u << slot->ks_auth_failures;\n'
+    '        if (slot->ks_auth_failures < 4) slot->ks_auth_failures++;\n'
+    '        uint32_t deadline = k_uptime_get_32() + delay;\n'
+    '        atomic_set(&slot->ks_auth_retry_at, deadline ? deadline : 1);\n'
     '        bt_conn_disconnect(conn, BT_HCI_ERR_AUTH_FAIL);\n'
     '        return;\n'
     '    }\n'
     '\n'
+    '    slot->ks_auth_failures = 0;\n'
+    '    atomic_clear(&slot->ks_auth_retry_at);\n'
     '    if (!slot->selected_physical_layout_handle) {\n'
     '        return;\n'
     '    }\n',

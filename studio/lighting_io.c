@@ -21,6 +21,9 @@ extern void kdg_zmk_peer(uint32_t release,const uint8_t in[72]);
 #include <zephyr/sys/atomic.h>
 #include <string.h>
 #include <zmk/activity.h>
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
+#include <zmk/split/central.h>
+#endif
 #include <zmk/event_manager.h>
 #include <zmk/events/activity_state_changed.h>
 #define KS_LED_UUID BT_UUID_128_ENCODE(0xa56f8b22, 0x1605, 0x4f65, 0x9479, 0x6b6565626172)
@@ -108,12 +111,28 @@ struct ks_peer_link {
     uint16_t sequence;
     bool frame_sent;
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+    atomic_t display_identity;
     uint8_t previous_display[KS_DISPLAY_SYNC_SIZE];
     bool display_sent;
 #endif
 };
 static struct ks_peer_link peers[KS_SPLIT_PEERS];
-static void ks_peer_release_for_role(uint8_t role, uint8_t out[12]) {
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+/* The existing startup summary includes the preset ID in the boot record.
+ * Index by physical role, independent of BLE slot allocation order. */
+void ks_display_identities(uint8_t out[24]) {
+    memset(out,0,24);
+    memcpy(out,"KDP1",4);
+    for (unsigned i=0;i<KS_SPLIT_PEERS;i++) {
+        struct ks_peer_link *l=&peers[i];
+        if (!atomic_get(&l->version)) continue;
+        unsigned role=atomic_get(&l->role);
+        uint32_t identity=atomic_get(&l->display_identity);
+        if (role>=1 && role<=2 && identity) kdg_u32(out+4*role,identity);
+    }
+}
+#endif
+static uint8_t ks_peer_release_for_role(uint8_t role, uint8_t out[12]) {
     memset(out,0,12);
     for (unsigned s = 0; s < KS_SPLIT_PEERS; s++) {
         struct ks_peer_link *l = &peers[s];
@@ -124,22 +143,28 @@ static void ks_peer_release_for_role(uint8_t role, uint8_t out[12]) {
         keebart_release(out,KS_MODEL_ID,peer_role,8);
         out[11] = schema;
         for(unsigned i=0;i<4;i++)out[4+i]=(uint8_t)(version>>(8*i));
+        // The BLE slot can differ from the physical side on a dongle.
+        uint8_t battery = 0;
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
+        if (zmk_split_central_get_peripheral_battery_level(s, &battery) || battery > 100)
+            battery = 0;
+#endif
         if(version!=(uint32_t)atomic_get(&l->version) || peer_role!=(uint8_t)atomic_get(&l->role)) {
             memset(out,0,12);
             continue;
         }
-        return;
+        return battery;
     }
+    return 0;
 }
-void ks_peer_release_at(uint8_t index, uint8_t out[12]) {
+uint8_t ks_peer_release_at(uint8_t index, uint8_t out[12]) {
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
-    if (index == 0) ks_peer_release_for_role(1, out);
-    else if (index == 1) ks_peer_release_for_role(2, out);
-    else memset(out, 0, 12);
+    if (index < 2) return ks_peer_release_for_role(index + 1, out);
 #else
-    if (index == 0) ks_peer_release_for_role(2, out);
-    else memset(out, 0, 12);
+    if (index == 0) return ks_peer_release_for_role(2, out);
 #endif
+    memset(out, 0, 12);
+    return 0;
 }
 void ks_peer_release(uint8_t out[12]) { ks_peer_release_at(0, out); }
 static bool peer_role_accepted(const uint8_t *data) {
@@ -156,6 +181,14 @@ static uint8_t release_received(struct bt_conn *conn,uint8_t err,struct bt_gatt_
     if(!err && data && length>=12 && peer_role_accepted(data)) {
         const uint8_t *p=data;
         uint32_t version=(uint32_t)p[4]|((uint32_t)p[5]<<8)|((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+        uint32_t identity=0;
+        if (length==84 && keebart_bt_peer_compatible(version,p[11]) &&
+            kdg_get(p+12) && kdg_get(p+24)==KDG_BOOT) {
+            identity=(kdg_get(p+32)>>1)+1; /* zero means unavailable */
+        }
+        atomic_set(&l->display_identity,identity);
+#endif
         atomic_set(&l->role,p[10]);atomic_set(&l->schema,p[11]);atomic_set(&l->version,version);
         if(length==84 && keebart_bt_peer_compatible(version,p[11]))kdg_zmk_peer(version,p+12);
     }
@@ -206,6 +239,9 @@ static bool maintain_link(struct ks_peer_link *l, struct bt_conn *next, bool str
         kdg_zmk_add(KDG_SPLIT,next!=NULL,0);
         atomic_ptr_set(&l->callback_peer,NULL);
         atomic_clear(&l->version);atomic_clear(&l->schema);atomic_clear(&l->role);
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+        atomic_clear(&l->display_identity);
+#endif
         if (l->conn) {
             if (atomic_get(&l->discovering))
                 bt_gatt_cancel(l->conn, &l->discovery);

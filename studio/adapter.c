@@ -3,6 +3,13 @@
 #include "consumer_keys.h"
 #define DT_DRV_COMPAT keebart_studio_key
 #include "core.h"
+#if KS_IS_LEFT_HALF && defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <zephyr/sys/reboot.h>
+#include <zephyr/sys/sys_io.h>
+#include "usb_dfu.h"
+#define KS_USB_DFU 1
+static struct ks_dfu dfu;
+#endif
 #include "oneshot.h"
 extern void ks_oneshot_handle(unsigned, uint16_t, bool, int64_t);
 extern void ks_oneshot_before(uint16_t, bool);
@@ -28,6 +35,7 @@ void ksn_handle(const uint8_t[32],uint8_t[32],bool);
 #include "runtime.h"
 #include <zmk/virtual_key_position.h>
 #include <zmk/keymap.h>
+#include <zmk/battery.h>
 #include <zmk/hid.h>
 #include <zmk/events/sensor_event.h>
 #include <zmk/events/layer_state_changed.h>
@@ -94,6 +102,7 @@ static uint16_t combo_emitted_codes[KS_KEYS];
 static uint32_t combo_press_layers[KS_KEYS];
 static bool combo_emitted_active[KS_KEYS];
 K_MUTEX_DEFINE(state_mutex);
+#include "locales/timing_zmk.inc"
 static struct kspw_state power_state;
 static uint8_t saved_power[KSPW_RECORD_BYTES];
 static bool has_saved_power;
@@ -179,6 +188,7 @@ static int observe(const zmk_event_t *event) {
     if (pos) {
         lighting_activity = k_uptime_get_32();
         ks_position(&state, pos->position, pos->state, pos->timestamp);
+        timing_event(pos->position,pos->state?KST_DOWN:KST_UP,0,pos->timestamp);
         if (!pos->state && ks_reset_key_take(&reset_key, k_uptime_get_32(), state.pressed == 0, state.unlocking || state.staging)) {
             struct studio_request request={.physical_reset=true};
             k_msgq_put(&requests, &request, K_NO_WAIT);
@@ -215,6 +225,10 @@ static int observe(const zmk_event_t *event) {
         kd_cancel(&dances,dance_emit,NULL);
         km_cancel(&macro_vm, macro_emit, NULL);
         ks_lock(&state);
+#ifdef KS_USB_DFU
+        ks_dfu_cancel(&dfu);
+#endif
+        timing_expire(NULL);
         ks_reset_key_cancel(&reset_key);
         k_msgq_purge(&requests);
         if (as_zmk_usb_conn_state_changed(event)->conn_state != ZMK_USB_CONN_HID) {
@@ -313,6 +327,13 @@ static int invoke(struct zmk_behavior_binding *binding, struct zmk_behavior_bind
     if (l >= KS_LAYERS || pos >= KS_KEYS)
         return -EINVAL;
     k_mutex_lock(&state_mutex, K_FOREVER);
+#ifdef KS_USB_DFU
+    if (event.source == ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL &&
+        ks_dfu_key(&dfu, pos, pressed, k_uptime_get())) {
+        k_mutex_unlock(&state_mutex);
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
+#endif
     if (pressed) {
         kd_input(&dances,pos,0,true,event.timestamp,state.active.dances,KD_COUNT,dance_emit,NULL);
         unsigned mapped=locale_runtime.extended.swap?kse_swap_position(state.active.locales,pos):pos;
@@ -836,6 +857,10 @@ static void run(void *a, void *b, void *c) {
         bool pending_keys = pending_encoder_taps != 0 || macro_vm.active || kd_busy(&dances);
         for (unsigned i = 0; i < KS_KEYS; i++)
             pending_keys |= combos.keys[i].state != 0;
+#ifdef KS_USB_DFU
+        bool reboot_dfu = false;
+        if (input[3] != 25) ks_dfu_cancel(&dfu);
+#endif
         if ((input[3] == 10 ||
              (input[3] == 8 && ks_mapping_changed(&state.active, &state.staged))) &&
             pending_keys) {
@@ -843,7 +868,8 @@ static void run(void *a, void *b, void *c) {
             memcpy(output, input, 5);
             output[5] = 5;
         } else {
-            if (input[3]==15) ks_peer_release_at(input[6], state.peer_release);
+            uint8_t peer_battery = 0;
+            if (input[3] == 15) peer_battery = ks_peer_release_at(input[6], state.peer_release);
             if(input[3]==10 || (input[3]==8 && ks_mapping_changed(&state.active,&state.staged))){ks_override_lifecycle_cancel();pointer_cancel();}
             if(input[3]==17)locale_request(input,output);
             else if(input[3]==16)ksn_handle(input,output,!state.unlocking && !state.staging);
@@ -851,7 +877,28 @@ static void run(void *a, void *b, void *c) {
             else if(input[3]==22)ks_host_reset_status(input,output);
             else if(input[3]==23)led_test_request(input,output);
             else if(input[3]==24)live_state_request(input,output);
+#ifdef KS_USB_DFU
+            else if (input[3] == 25) {
+                // Adafruit single-bank serial DFU derives the application base
+                // from the installed SoftDevice. Only support S140 6.1.1.
+                bool ready = !state.staging && !state.unlocking && !pending_keys &&
+                    zmk_usb_get_conn_state() == ZMK_USB_CONN_HID &&
+                    sys_read32(0x3004) == 0x51b1e5db && sys_read32(0x3008) == 0x26000 &&
+                    sys_read16(0x300c) == 0xb6;
+                reboot_dfu = ks_dfu_request(&dfu, input, output, k_uptime_get(), ready, state.pressed);
+            }
+#endif
             else ks_handle(&state, input, sizeof(input), output, k_uptime_get(), persist, ks_stock);
+            if (input[3] == 15 && !output[5]) {
+                // Op 15 tail: cached local and requested peer percentages. Zero
+                // is ZMK's initial/disconnected value and old firmware padding.
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING) && !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+                uint8_t local = zmk_battery_state_of_charge();
+                output[30] = local <= 100 ? local : 0;
+#endif
+                output[31] = peer_battery;
+            }
+            if (!state.unlocked || state.unlocking) timing_expire(NULL);
         }
         if ((input[3] == 8 || input[3] == 10) && !output[5]) {
             kspw_committed(&power_state, state.active.generation);
@@ -880,7 +927,7 @@ static void run(void *a, void *b, void *c) {
         uint32_t reset_generation = state.active.generation;
         if(request.physical_reset)ks_lock(&state);
         k_mutex_unlock(&state_mutex);
-        if((input[3]==8||input[3]==10||input[3]==17)&&!output[5])ks_lighting_wake();
+        if((input[3]==8||input[3]==10||(input[3]==17&&input[7]!=10))&&!output[5])ks_lighting_wake();
         // Name persistence and advertising may wait for Bluetooth callbacks.
         // Never hold the key/render lock while doing that work. Only this USB
         // thread handles name transactions; the next request waits until done.
@@ -890,8 +937,15 @@ static void run(void *a, void *b, void *c) {
         if (reset_ok && clear_pairings && !ks_host_reset(reset_generation)) output[5] = 6;
         ksn_task();
         if (!request.physical_reset && k_sem_take(&tx_ready, K_MSEC(500)) == 0) {
-            if (hid_int_ep_write(hid, output, 32, NULL) != 0)
+            if (hid_int_ep_write(hid, output, 32, NULL) != 0) {
                 k_sem_give(&tx_ready);
+            }
+#ifdef KS_USB_DFU
+            else if (reboot_dfu && k_sem_take(&tx_ready, K_MSEC(500)) == 0) {
+                k_sem_give(&tx_ready);
+                if (zmk_usb_get_conn_state() == ZMK_USB_CONN_HID) sys_reboot(0x4e);
+            }
+#endif
         }
     }
 }

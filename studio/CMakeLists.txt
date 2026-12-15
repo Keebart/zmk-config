@@ -1,5 +1,9 @@
 if(CONFIG_KEEBART_STUDIO_DONGLE)
   target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/display_sync_port.c)
+  # ZMK v0.3 normally links split battery events only with a local sensor.
+  if(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING AND NOT CONFIG_ZMK_BATTERY_REPORTING)
+    target_sources(app PRIVATE ${APPLICATION_SOURCE_DIR}/src/events/battery_state_changed.c)
+  endif()
 endif()
 if(CONFIG_KEEBART_STUDIO)
   target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/pointer/pointer.c)
@@ -30,4 +34,8 @@ endif()
 
 if(CONFIG_KEEBART_STUDIO)
   zephyr_compile_definitions(KEEBART_STUDIO_LOCALES=1)
+endif()
+
+if(CONFIG_KEEBART_STUDIO AND NOT CONFIG_KEEBART_STUDIO_DONGLE)
+  include(${CMAKE_CURRENT_LIST_DIR}/fast_layout.cmake)
 endif()

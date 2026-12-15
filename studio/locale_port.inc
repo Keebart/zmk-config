@@ -79,7 +79,7 @@ static const struct ksl_io locale_io;
 static void locale_schedule(void);
 static bool locale_text(void *ctx,uint32_t c){(void)ctx;bool accepted=ksl_text(&locale_runtime,state.active.locales,c,k_uptime_get(),&locale_io);locale_schedule();return accepted;}
 static void locale_unicode(void *ctx,uint32_t c){(void)ctx;ksl_emit_unicode(&locale_runtime,state.active.locales,c,k_uptime_get(),&locale_io);locale_schedule();}
-static const struct ksl_io locale_io={.unicode=locale_unicode,.tap=locale_tap,.sequence=locale_sequence,.character=locale_character,.cancel_typing=locale_cancel_typing,.action=locale_action,.mods=locale_mods,.locks=locale_locks,.prepare=locale_prepare,.wait=locale_pause,.replay=locale_replay,.hand=locale_hand,.stroke=locale_stroke,.lookup=locale_lookup,.layer=locale_get_layer,.override=locale_override,.note=locale_repeat_note,.clear_weak=locale_clear_weak};
+static const struct ksl_io locale_io={.trace=timing_event,.unicode=locale_unicode,.tap=locale_tap,.sequence=locale_sequence,.character=locale_character,.cancel_typing=locale_cancel_typing,.action=locale_action,.mods=locale_mods,.locks=locale_locks,.prepare=locale_prepare,.wait=locale_pause,.replay=locale_replay,.hand=locale_hand,.stroke=locale_stroke,.lookup=locale_lookup,.layer=locale_get_layer,.override=locale_override,.note=locale_repeat_note,.clear_weak=locale_clear_weak};
 uint16_t ks_locale_tap_delay(uint16_t code){return ksl_tap_delay(state.active.locales,ksl_binding(state.active.locales,locale_runtime.active,code));}
 unsigned ks_locale_computer(void){return locale_runtime.active;}
 bool ks_locale_character_press(uint16_t source,uint16_t code,uint8_t mods){return ksl_character_press(&locale_runtime,state.active.locales,source,code,mods,(host_locks&2)!=0,&locale_io);}
@@ -187,6 +187,10 @@ static bool locale_event(uint16_t code,struct zmk_behavior_binding_event event,b
 }
 static void locale_request(const uint8_t *in,uint8_t *out){
     memset(out,0,32);memcpy(out,in,5);
+    if(in[7]==10 && !memcmp(in,"KS\x03\x11",4) && !in[5] && !in[6]){
+        out[5]=ks_timing_request(in,out);
+        return;
+    }
     if(in[5]||in[6]||(in[7]!=5&&in[7]!=6&&in[7]!=9)){out[5]=1;return;}
     locale_runtime.guarded=state.pressed!=0;
     if(in[7]==9){for(unsigned i=8;i<32;i++)if(in[i]){out[5]=1;return;}memcpy(out+6,state.active.locales+KSL_CRC_AT,4);memcpy(out+10,state.active.lighting,6);return;}

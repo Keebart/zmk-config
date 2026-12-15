@@ -300,6 +300,9 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
     case 15:
         used = 1;
         break;
+    case 26:
+        used = 6;
+        break;
     case 13:
         used = 7;
         break;
@@ -313,6 +316,7 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
     case 14:
         used = 7 + (unsigned)p[6];
         break;
+    case 27:
     case 8:
         used = 8;
         break;
@@ -327,8 +331,8 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
     // Ordinary saves stay unprotected; macro content changes are checked at
     // commit against the active configuration. Never mutate during unlock.
     bool protected = op == 9 || op == 10 || op == 12;
-    bool transaction = op == 6 || op == 8 || op == 14;
-    if(s->storage_error && (transaction || op==10 || op==11)){out[5]=6;return;}
+    bool transaction = op == 6 || op == 8 || op == 14 || op == 27;
+    if(s->storage_error && (transaction || op==10 || op==11 || op==26)){out[5]=6;return;}
     if ((protected && !s->unlocked) || ((protected || transaction) && s->unlocking)) {
         out[5] = 3;
         return;
@@ -366,19 +370,53 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
     case 4:
         ks_lock(s);
         break;
+    case 27: // Delta begin: only inherit bytes from the exact base the host saw.
     case 6:
-        if (rd32(p) != s->active.generation) {
+        if (rd32(p) != s->active.generation ||
+            (op == 27 && rd32(p + 4) != ks_crc(s->active.keys, KS_DATA_SIZE))) {
             out[5] = 4;
             break;
         }
         s->staged = s->active;
-        memset(s->received, 0, sizeof(s->received));
+        // Unsent bytes in a delta are supplied by the verified active copy.
+        // Commit still checks the entire result, macro permissions and storage.
+        memset(s->received, op == 27 ? 0xff : 0, sizeof(s->received));
         s->staging = true;
         s->transaction++;
         if (!s->transaction)
             s->transaction++;
         wr32(r, s->transaction);
         break;
+    case 26: {
+        // Echo offset and generation. A length over 18 repeats the first RGB
+        // triplet (also handles zero runs). At the end return a full data CRC.
+        unsigned at = rd16(p);
+        if (at > KS_DATA_SIZE) {
+            out[5] = 2;
+            break;
+        }
+        if (rd32(p + 2) != s->active.generation) {
+            out[5] = 4;
+            break;
+        }
+        memcpy(r, p, 6);
+        if (at == KS_DATA_SIZE) {
+            wr32(r + 6, ks_crc(s->active.keys, KS_DATA_SIZE));
+            break;
+        }
+        const uint8_t *data = (const uint8_t *)s->active.keys + at;
+        unsigned left = KS_DATA_SIZE - at;
+        unsigned n = left < 18 ? left : 18;
+        if (left > 18) {
+            unsigned run = 3;
+            while (run < left && data[run] == data[run - 3]) run++;
+            if (run > 18) n = run;
+        }
+        r[6] = (uint8_t)n;
+        r[7] = (uint8_t)(n >> 8);
+        memcpy(r + 8, data, n > 18 ? 3 : n);
+        break;
+    }
     case 13: {
         unsigned at = rd16(p), n = p[2];
         if (n < 1 || n > 19 || at + n > KS_DATA_SIZE) {

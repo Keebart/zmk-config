@@ -26,6 +26,12 @@ struct ks_nkro_report *ks_nkro_get_report(void) {
     return &report;
 }
 void ks_nkro_snapshot(struct ks_keyboard_packet *packet) {
+#ifdef CONFIG_KEEBART_STUDIO
+    extern void ks_timing_report(uint8_t,const uint8_t *,unsigned,bool);
+    ks_timing_report(keyboard_report.body.modifiers,
+        ks_rollover.active?ks_nkro_bits:keyboard_report.body.keys,
+        ks_rollover.active?sizeof(ks_nkro_bits):sizeof(keyboard_report.body.keys),ks_rollover.active);
+#endif
     memset(packet,0,sizeof(*packet));
     if (ks_rollover.active) {
         packet->len=sizeof(struct ks_nkro_report);
