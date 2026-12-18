@@ -7,6 +7,7 @@ extern void kdg_zmk_peer(uint32_t release,const uint8_t in[72]);
 #include "render.h"
 #include "frames.h"
 #include "display_sync.h"
+#include "locales/power_policy.h"
 #include "physical/physical.h"
 #include <stddef.h>
 #include <zephyr/kernel.h>
@@ -110,11 +111,9 @@ struct ks_peer_link {
     int64_t sent, power_sent, test_sent;
     uint16_t sequence;
     bool frame_sent;
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
     atomic_t display_identity;
     uint8_t previous_display[KS_DISPLAY_SYNC_SIZE];
     bool display_sent;
-#endif
 };
 static struct ks_peer_link peers[KS_SPLIT_PEERS];
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
@@ -181,14 +180,12 @@ static uint8_t release_received(struct bt_conn *conn,uint8_t err,struct bt_gatt_
     if(!err && data && length>=12 && peer_role_accepted(data)) {
         const uint8_t *p=data;
         uint32_t version=(uint32_t)p[4]|((uint32_t)p[5]<<8)|((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
         uint32_t identity=0;
         if (length==84 && keebart_bt_peer_compatible(version,p[11]) &&
             kdg_get(p+12) && kdg_get(p+24)==KDG_BOOT) {
             identity=(kdg_get(p+32)>>1)+1; /* zero means unavailable */
         }
         atomic_set(&l->display_identity,identity);
-#endif
         atomic_set(&l->role,p[10]);atomic_set(&l->schema,p[11]);atomic_set(&l->version,version);
         if(length==84 && keebart_bt_peer_compatible(version,p[11]))kdg_zmk_peer(version,p+12);
     }
@@ -239,9 +236,7 @@ static bool maintain_link(struct ks_peer_link *l, struct bt_conn *next, bool str
         kdg_zmk_add(KDG_SPLIT,next!=NULL,0);
         atomic_ptr_set(&l->callback_peer,NULL);
         atomic_clear(&l->version);atomic_clear(&l->schema);atomic_clear(&l->role);
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
         atomic_clear(&l->display_identity);
-#endif
         if (l->conn) {
             if (atomic_get(&l->discovering))
                 bt_gatt_cancel(l->conn, &l->discovery);
@@ -263,10 +258,8 @@ static bool maintain_link(struct ks_peer_link *l, struct bt_conn *next, bool str
         l->power_sent = 0;
         l->previous_test = 0;
         l->test_sent = 0;
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
         memset(l->previous_display, 0, sizeof(l->previous_display));
         l->display_sent = false;
-#endif
     } else if (next)
         bt_conn_unref(next);
     if (!l->conn)
@@ -336,16 +329,27 @@ static bool maintain_peers(bool streaming) {
     return changed;
 }
 extern void ks_power_packet(uint8_t out[12]);
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
 extern bool ks_display_sync_packet(uint8_t out[KS_DISPLAY_SYNC_SIZE]);
-static bool send_link_display(struct ks_peer_link *l, const uint8_t packet[KS_DISPLAY_SYNC_SIZE]) {
-    if (!l->conn || !atomic_get(&l->handle) || (uint8_t)atomic_get(&l->role) != 1 ||
+// Skip disabled screens and the stock right artwork. Custom renderers can
+// consume status on either half, even with a screenless direct central.
+static bool wants_display(struct ks_peer_link *l, bool swap_displays) {
+    unsigned role = atomic_get(&l->role);
+    uint8_t schema = atomic_get(&l->schema);
+    if (!l->conn || !atomic_get(&l->handle) ||
+        !keebart_bt_peer_compatible(atomic_get(&l->version), schema)) return false;
+    unsigned flags = schema >> 4;
+    if (role != 1 && role != 2) return false;
+    bool left = role == 1;
+    if (!(flags & (left ? KSH_LEFT_DISPLAY : KSH_RIGHT_DISPLAY))) return false;
+    return left != swap_displays || atomic_get(&l->display_identity) > 1;
+}
+static bool send_link_display(struct ks_peer_link *l, const uint8_t packet[KS_DISPLAY_SYNC_SIZE], bool swap_displays) {
+    if (!wants_display(l, swap_displays) ||
         bt_gatt_get_mtu(l->conn) < 3 + KS_DISPLAY_SYNC_SIZE)
         return false;
     return bt_gatt_write_without_response(l->conn, atomic_get(&l->handle), packet,
                                           KS_DISPLAY_SYNC_SIZE, false) == 0;
 }
-#endif
 static bool send_link_frame(struct ks_peer_link *l, const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence) {
     if (!l->conn || !atomic_get(&l->handle) || bt_gatt_get_mtu(l->conn)<7+KS_HALF_LEDS*3)
         return false;
@@ -446,11 +450,15 @@ static void run(void *a, void *b, void *c) {
         bool lit=any_color(&all[0][0],sizeof(all));
         bool streaming = (dynamic && lit) || test!=0;
         uint8_t policy[12];ks_power_packet(policy);
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
-        uint8_t display_packet[KS_DISPLAY_SYNC_SIZE];
-        bool has_display = ks_display_sync_packet(display_packet);
-#endif
         maintain_peers(streaming);
+        bool swap_displays = (policy[4 + 3] & KSPW_SWAP_DISPLAYS) != 0;
+        bool needed = false;
+        for (unsigned s = 0; s < KS_SPLIT_PEERS; s++) {
+            if (wants_display(&peers[s], swap_displays)) needed = true;
+            else peers[s].display_sent = false;
+        }
+        uint8_t display_packet[KS_DISPLAY_SYNC_SIZE];
+        bool has_display = ks_display_sync_packet(needed ? display_packet : NULL);
         for (unsigned i = 0; i < KS_HALF_LEDS; i++) {
             memcpy(colors[i], all[ks_led_positions[i]], 3);
             memcpy(right[i], all[ks_led_positions[i + KS_HALF_LEDS]], 3);
@@ -465,15 +473,13 @@ static void run(void *a, void *b, void *c) {
                     memcpy(l->previous_power,policy,12);l->power_sent=k_uptime_get();
                 }
             }
-#if IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
-            if (role == 1 && has_display &&
+            if (has_display && wants_display(l, swap_displays) &&
                 (!l->display_sent || memcmp(display_packet, l->previous_display, KS_DISPLAY_SYNC_SIZE))) {
-                if (send_link_display(l, display_packet)) {
+                if (send_link_display(l, display_packet, swap_displays)) {
                     memcpy(l->previous_display, display_packet, KS_DISPLAY_SYNC_SIZE);
                     l->display_sent = true;
                 }
             }
-#endif
             if ((test || l->previous_test) && (test!=l->previous_test || k_uptime_get()-l->test_sent>=500)) {
                 uint8_t command[4]={'L','T',1,test};
                 if (!bt_gatt_write_without_response(l->conn,h,command,4,false)) {

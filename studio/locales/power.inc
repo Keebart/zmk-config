@@ -11,12 +11,12 @@ bool kspw_display_dark(const uint8_t *p){return (kspw_flags(p)&4)!=0;}
 uint8_t kspw_factor(const uint8_t *p){uint8_t v[6];kspw_options(p,v);return kspw_policy_factor(v);}
 bool kspw_valid(const uint8_t p[6]){return kspw_policy_valid(p);}
 static bool power_set(uint8_t *p,uint8_t flags,uint8_t dim){
- p[KSL_LAYER_RULE_AT+15]=(kspw_flags(p)&5u)|(flags&2u);p[KSL_LAYER_RULE_AT+23]=dim;
+ p[KSL_LAYER_RULE_AT+15]=(kspw_flags(p)&(5u|KSPW_SWAP_DISPLAYS))|(flags&2u);p[KSL_LAYER_RULE_AT+23]=dim;
  uint32_t crc=ksl_crc(p,KSL_CRC_AT);for(unsigned i=0;i<4;i++)p[KSL_CRC_AT+i]=crc>>(i*8);
  return true;
 }
 bool kspw_set(struct kspw_state *s,uint8_t *p,uint8_t flags,uint8_t dim,uint32_t now){
- if(flags>7||dim>100)return false;
+ if(flags>15||dim>100)return false;
  uint8_t v[6];kspw_options(p,v);
  if((flags&2)==(v[3]&2)&&dim==v[5])return false;
  if(!power_set(p,flags,dim))return false;

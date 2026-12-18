@@ -103,7 +103,7 @@ static void repeat_cancel(void);
 static void locale_cancel(void){uint32_t was_ind=ksl_indicator_state(&locale_runtime,k_uptime_get());repeat_cancel();ksl_cancel(&locale_runtime,&locale_io);k_work_cancel_delayable(&locale_work);if(was_ind)ks_lighting_wake();}
 static void locale_endpoint(void);
 static void locale_os_endpoint(bool usb);
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY) || IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
 static void locale_display_refresh(struct k_work *work) {
     (void)work;
     raise_zmk_layer_state_changed((struct zmk_layer_state_changed){.layer=zmk_keymap_highest_layer_active(),.state=true,.timestamp=k_uptime_get()});
@@ -116,7 +116,7 @@ void ks_display_layer_name(unsigned layer, char *out, size_t size) {
     if (!size) return;
     out[0] = 0;
     if (k_mutex_lock(&state_mutex, K_NO_WAIT)) {
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY) || IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
         k_work_reschedule(&locale_display_work, K_MSEC(20));
 #endif
         return;
@@ -124,7 +124,7 @@ void ks_display_layer_name(unsigned layer, char *out, size_t size) {
     ksl_layer_name(state.active.locales, layer, out, size);
     k_mutex_unlock(&state_mutex);
 }
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY) || IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
 #include "display_event.h"
 ZMK_EVENT_IMPL(ks_display_key_changed);
 static uint16_t display_keycode;
@@ -159,7 +159,7 @@ static void locale_load(bool preserve_typing){
     else ksl_runtime_init(&locale_runtime,state.active.locales);
     locale_initialized=true;
     ks_power_sync_display_dark(kspw_display_dark(state.active.locales));
-#if IS_ENABLED(CONFIG_ZMK_DISPLAY) || IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
     k_work_reschedule(&locale_display_work, K_NO_WAIT);
     if(display_has_key)k_work_reschedule(&display_key_work,K_MSEC(20));
 #endif

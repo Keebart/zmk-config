@@ -5,6 +5,7 @@ config KEEBART_STUDIO
     select SETTINGS
     select USB_DEVICE_HID
     select ZMK_USB_BOOT
+    select ZMK_WPM
 
 config KEEBART_STUDIO_DONGLE
     bool "Keebart Studio split dongle central"

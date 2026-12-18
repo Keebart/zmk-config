@@ -1,11 +1,5 @@
-/* Keebart Studio Sharp MiP peripheral status screen widget.
- * Event-driven, battery-safe renderer:
- * - Right peripheral (Direct BT or Dongle mode): peripheral's own battery %,
- *   charging bolt, wireless split-link status, and coastal preset artwork.
- * - Left peripheral (Dongle mode): Left half's own battery % + charging bolt
- *   paired with event-driven live status mirrored from the USB dongle central
- *   (USB/BLE output mode, 5 BT host profiles, layer, modifiers, locks, last key).
- */
+/* Both peripheral roles can show live central status. The battery and
+ * charging indicator always belong to the physical half driving this panel. */
 #include <stdbool.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -28,13 +22,14 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #if defined(CONFIG_BOARD_CORNE_CHOC_PRO_LEFT) || defined(CONFIG_BOARD_SOFLE_CHOC_PRO_LEFT) || \
     defined(CONFIG_BOARD_PIANTOR_PRO_BT_LEFT) || defined(KS_PERIPHERAL_LEFT_DISPLAY)
-#define KSM_PERIPHERAL_MIRROR_LEFT 1
-#include "display_sync.h"
+#define KSM_PERIPHERAL_LEFT 1
 #else
-#define KSM_PERIPHERAL_MIRROR_LEFT 0
+#define KSM_PERIPHERAL_LEFT 0
 #endif
 
+#include "display_sync.h"
 extern bool ks_power_display_dark(void);
+extern bool ks_power_swap_displays(void);
 
 #define KSM_PHYS_W 160
 #define KSM_PHYS_H 68
@@ -50,11 +45,9 @@ static bool studio_splash_active;
 static ksm_state_t studio_state;
 static lv_obj_t *studio_canvas;
 
-#if KSM_PERIPHERAL_MIRROR_LEFT
 K_MSGQ_DEFINE(studio_sync_q, sizeof(struct ks_display_sync_state), 1, 4);
-static struct ks_display_sync_state studio_dongle_sync;
-static bool studio_has_dongle_sync;
-#endif
+static struct ks_display_sync_state studio_central_sync;
+static bool studio_has_central_sync;
 
 struct peripheral_status_state {
     bool connected;
@@ -68,21 +61,20 @@ static void studio_mip_flush(void) {
         memcpy(studio_fb, KSM_BOOT_BITMAP, sizeof(studio_fb));
     } else {
         studio_state.now_ms = (uint32_t)k_uptime_get();
-#if KSM_PERIPHERAL_MIRROR_LEFT
         studio_state.central_battery = studio_state.peripheral_battery;
         studio_state.central_charging = studio_state.peripheral_charging;
-        if (studio_state.peripheral_connected && studio_has_dongle_sync) {
-            studio_state.transport = studio_dongle_sync.transport;
-            studio_state.active_profile = studio_dongle_sync.active_profile;
-            studio_state.profiles_bonded = studio_dongle_sync.profiles_bonded;
-            studio_state.profiles_connected = studio_dongle_sync.profiles_connected;
-            studio_state.layer = studio_dongle_sync.layer;
-            studio_state.mods = studio_dongle_sync.mods;
-            studio_state.locks = studio_dongle_sync.locks;
-            studio_state.wpm = studio_dongle_sync.wpm;
-            memcpy(studio_state.layer_name, studio_dongle_sync.layer_name,
+        if (studio_state.peripheral_connected && studio_has_central_sync) {
+            studio_state.transport = studio_central_sync.transport;
+            studio_state.active_profile = studio_central_sync.active_profile;
+            studio_state.profiles_bonded = studio_central_sync.profiles_bonded;
+            studio_state.profiles_connected = studio_central_sync.profiles_connected;
+            studio_state.layer = studio_central_sync.layer;
+            studio_state.mods = studio_central_sync.mods;
+            studio_state.locks = studio_central_sync.locks;
+            studio_state.wpm = studio_central_sync.wpm;
+            memcpy(studio_state.layer_name, studio_central_sync.layer_name,
                    KS_DISPLAY_SYNC_TEXT_LEN + 1u);
-            memcpy(studio_state.last_key, studio_dongle_sync.last_key,
+            memcpy(studio_state.last_key, studio_central_sync.last_key,
                    KS_DISPLAY_SYNC_TEXT_LEN + 1u);
         } else {
             studio_state.transport = KSM_TRANSPORT_NONE;
@@ -97,10 +89,11 @@ static void studio_mip_flush(void) {
                    studio_state.peripheral_connected ? "SYNCING" : "OFFLINE");
             studio_state.last_key[0] = '\0';
         }
-        ksm_preset_render_left(studio_fb, &studio_state);
-#else
-        ksm_preset_render_right(studio_fb, &studio_state);
-#endif
+        if ((KSM_PERIPHERAL_LEFT != 0) != ks_power_swap_displays()) {
+            ksm_preset_render_left(studio_fb, &studio_state);
+        } else {
+            ksm_preset_render_right(studio_fb, &studio_state);
+        }
     }
 
     const bool dark = ks_power_display_dark();
@@ -135,14 +128,13 @@ static void studio_mip_flush(void) {
     lv_obj_invalidate(studio_canvas);
 }
 
-#if KSM_PERIPHERAL_MIRROR_LEFT
 static void studio_sync_work_fn(struct k_work *work) {
     (void)work;
     struct ks_display_sync_state next;
     if (k_msgq_get(&studio_sync_q, &next, K_NO_WAIT) == 0) {
-        studio_dongle_sync = next;
-        studio_has_dongle_sync = true;
-        studio_state.peripheral_connected = 1u;
+        studio_central_sync = next;
+        studio_has_central_sync = true;
+        studio_state.peripheral_connected = zmk_split_bt_peripheral_is_connected();
         studio_mip_flush();
     }
 }
@@ -161,7 +153,6 @@ bool ks_display_sync_receive(const uint8_t *packet, unsigned len) {
     }
     return true;
 }
-#endif
 
 static void studio_theme_work_fn(struct k_work *work) {
     (void)work;
@@ -219,11 +210,10 @@ static struct peripheral_status_state get_state(const zmk_event_t *eh) {
 
 static void output_status_update_cb(struct peripheral_status_state st) {
     studio_state.peripheral_connected = st.connected ? 1u : 0u;
-#if KSM_PERIPHERAL_MIRROR_LEFT
     if (!st.connected) {
-        studio_has_dongle_sync = false;
+        studio_has_central_sync = false;
+        k_msgq_purge(&studio_sync_q);
     }
-#endif
     studio_mip_flush();
 }
 
@@ -236,13 +226,11 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     studio_fb_valid = false;
     studio_prev_dark = false;
     studio_splash_active = true;
-#if KSM_PERIPHERAL_MIRROR_LEFT
-    memset(&studio_dongle_sync, 0, sizeof(studio_dongle_sync));
-    studio_has_dongle_sync = false;
-    if (k_msgq_get(&studio_sync_q, &studio_dongle_sync, K_NO_WAIT) == 0) {
-        studio_has_dongle_sync = true;
+    memset(&studio_central_sync, 0, sizeof(studio_central_sync));
+    studio_has_central_sync = false;
+    if (k_msgq_get(&studio_sync_q, &studio_central_sync, K_NO_WAIT) == 0) {
+        studio_has_central_sync = true;
     }
-#endif
     studio_state.peripheral_battery = zmk_battery_state_of_charge();
 #if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     studio_state.peripheral_charging = zmk_usb_is_powered() ? 1u : 0u;

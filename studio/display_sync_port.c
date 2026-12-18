@@ -1,4 +1,4 @@
-/* Event-driven dongle display state publisher (dongle central -> left peripheral).
+/* Event-driven display state publisher (direct or dongle central -> display peripherals).
  * Captures live output transport, Bluetooth host profiles, active layer, modifiers,
  * locks, and last key strictly on state transitions — zero periodic polling.
  */
@@ -50,6 +50,7 @@ K_MUTEX_DEFINE(display_sync_mutex);
 static struct ks_display_sync_state sync_state;
 static uint8_t sync_packet[KS_DISPLAY_SYNC_SIZE];
 static bool sync_initialized;
+static atomic_t sync_requested;
 
 static uint8_t pack_mods(zmk_mod_flags_t raw) {
     uint8_t m = 0;
@@ -173,6 +174,10 @@ static bool refresh_sync_locked(void) {
 static void display_sync_work_fn(struct k_work *work) {
     (void)work;
     k_mutex_lock(&display_sync_mutex, K_FOREVER);
+    if (!atomic_get(&sync_requested)) {
+        k_mutex_unlock(&display_sync_mutex);
+        return;
+    }
     bool changed = refresh_sync_locked();
     k_mutex_unlock(&display_sync_mutex);
     if (changed) {
@@ -237,10 +242,11 @@ BT_CONN_CB_DEFINE(keebart_display_sync_bt) = {
 
 bool ks_display_sync_packet(uint8_t out[KS_DISPLAY_SYNC_SIZE]) {
     if (!out) {
+        atomic_clear(&sync_requested);
         return false;
     }
     k_mutex_lock(&display_sync_mutex, K_FOREVER);
-    if (!sync_initialized) {
+    if (!atomic_set(&sync_requested, 1) || !sync_initialized) {
         (void)refresh_sync_locked();
     }
     memcpy(out, sync_packet, KS_DISPLAY_SYNC_SIZE);

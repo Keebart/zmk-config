@@ -42,6 +42,7 @@ extern bool ks_display_last_key(char *out, size_t size);
 extern bool is_caps_word_on(void);
 extern uint8_t get_oneshot_mods(void);
 extern bool ks_power_display_dark(void);
+extern bool ks_power_swap_displays(void);
 
 #define KSM_PHYS_W 160
 #define KSM_PHYS_H 68
@@ -128,7 +129,15 @@ static void studio_mip_flush(void) {
         memcpy(studio_fb, KSM_BOOT_BITMAP, sizeof(studio_fb));
     } else {
         studio_state.now_ms = (uint32_t)k_uptime_get();
-        ksm_preset_render_left(studio_fb, &studio_state);
+        if (ks_power_swap_displays()) {
+            // The right layout's battery indicator follows the physical screen.
+            ksm_state_t local = studio_state;
+            local.peripheral_battery = local.central_battery;
+            local.peripheral_charging = local.central_charging;
+            ksm_preset_render_right(studio_fb, &local);
+        } else {
+            ksm_preset_render_left(studio_fb, &studio_state);
+        }
     }
 
     const bool dark = ks_power_display_dark();
