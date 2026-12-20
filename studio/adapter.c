@@ -1,4 +1,5 @@
 #include "locales/power.h"
+#include "usb_session.h"
 #include "locales/reset_key.h"
 #include "consumer_keys.h"
 #define DT_DRV_COMPAT keebart_studio_key
@@ -828,6 +829,14 @@ static void led_test_request(const uint8_t *in, uint8_t *out) {
     ks_led_test_set(in[6]);
     out[6] = in[6];
 }
+// The USB worker owns this state. Never wait for USB while holding the key lock.
+static bool dispatch_usb(uint8_t input[32]) {
+    static struct ksu_session session;
+    enum ksu_action action = ksu_receive(&session, input, k_uptime_get_32(), true);
+    if (action == KSU_REPLY && k_sem_take(&tx_ready, K_MSEC(500)) == 0 &&
+        hid_int_ep_write(hid, input, 32, NULL) != 0) k_sem_give(&tx_ready);
+    return action == KSU_DISPATCH;
+}
 static void run(void *a, void *b, void *c) {
     uint8_t input[32], output[32];
     for (;;) {
@@ -835,8 +844,10 @@ static void run(void *a, void *b, void *c) {
         // USB lifecycle changes purge this queue and wake waiters without a message.
         if (k_msgq_get(&requests, &request, K_FOREVER) != 0)
             continue;
-        if (!request.physical_reset)
+        if (!request.physical_reset) {
             memcpy(input, request.data, sizeof(input));
+            if (!dispatch_usb(input)) continue;
+        }
         k_mutex_lock(&state_mutex, K_FOREVER);
         if (request.physical_reset) {
             if(state.pressed || state.staging || state.unlocking){k_mutex_unlock(&state_mutex);continue;}
