@@ -76,6 +76,13 @@ uint16_t ksl_stock_code(uint16_t code){
         if(ksl_stock_characters[i][0]==code)return ksl_stock_characters[i][1];
     return code;
 }
+static bool valid_timing(const uint8_t *t){
+    for(unsigned i=4;i<=6;i++)if(ksl_timing_field(t,i)>1000)return false;
+    return true;
+}
+static bool valid_hold_flags(uint8_t flags){
+    return !(flags&~31)&&(flags&3)!=3&&(!(flags&KSL_TRIGGER_ON_RELEASE)||((flags&KSL_CHORDAL)&&(flags&3)));
+}
 static bool common_valid(const uint8_t *p){
     if(p[4]>KSL_COMPUTERS||p[6]>(compact(p)?KSL_ACTIONS:32)||(!compact(p)&&p[7]>127))return false;
     if((p[4]&&p[5]>=p[4])||(!p[4]&&(p[5]||p[6])))return false;
@@ -88,7 +95,7 @@ static bool common_valid(const uint8_t *p){
     for(unsigned i=0;i<(p[6]>32?p[6]:32);i++){
         const uint8_t *a=p+ksl_compound_at(i);if(i>=p[6]){if(!zero(a,8))return false;continue;}
         uint16_t hold=rd16(a+2),term=rd16(a+4);
-        if(!ksl_compound_key(rd16(a))||!term||term>1000||(hold<=1||!ksl_compound_key(hold))||(a[6]&~15)||((a[6]&3)==3)||a[7])return false;
+        if(!ksl_compound_key(rd16(a))||!term||term>1000||(hold<=1||!ksl_compound_key(hold))||!valid_hold_flags(a[6])||(!memcmp(p,"KSL1",4)&&(a[6]&KSL_TRIGGER_ON_RELEASE))||a[7])return false;
     }
     return true;
 }
@@ -188,8 +195,8 @@ bool ksl_valid(const uint8_t *p){
         if((t[0]&0x30)||t[1]>1||zero(t,typing))return false;
         if(typing==16){if(t[14]||t[15])return false;}
         else {
-            if(!t[14]||t[14]>15||t[15]>15||t[31]!=0xa1)return false;
-            if(t[14]&1){if(!rd16(t+16)||rd16(t+16)>1000||rd16(t+18)>1000||rd16(t+20)>1000||(t[15]&3)==3)return false;}
+            if(!t[14]||t[14]>15||!valid_hold_flags(t[15])||t[31]!=0xa1)return false;
+            if(t[14]&1){if(!rd16(t+16)||rd16(t+16)>1000||!valid_timing(t+18))return false;}
             else if(!zero(t+15,7))return false;
             if(t[14]&2){if(rd16(t+22)>1000||rd16(t+24)>1000||!t[26])return false;}
             else if(!zero(t+22,5))return false;
@@ -206,7 +213,7 @@ bool ksl_valid(const uint8_t *p){
     if(exempt&&zero(p+KSL_LAYER_RULE_AT-timing-colors-exempt,exempt))return false;
     if(timing){
         bool any=false;
-        for(unsigned i=KSL_LAYER_RULE_AT-timing;i<KSL_LAYER_RULE_AT;i+=2){unsigned term=rd16(p+i);if(term>1000)return false;any|=term!=0;}
+        for(unsigned i=KSL_LAYER_RULE_AT-timing;i<KSL_LAYER_RULE_AT;i+=4){if(!valid_timing(p+i))return false;any|=rd32(p+i)!=0;}
         if(!any)return false;
     }else if(p[482])return false;
     for(unsigned i=KSL_LAYER_RULE_AT-timing-colors;i<KSL_LAYER_RULE_AT-timing;i+=6)if(rd16(p+i)>360||rd16(p+i+2)>100||rd16(p+i+4)>100)return false;
@@ -375,8 +382,8 @@ unsigned ksl_bluetooth(const uint8_t *p,unsigned slot,unsigned previous){
     return previous;
 }
 uint16_t ksl_compound(const uint8_t *p,uint16_t code,unsigned field){
-    if(code<KSL_COMPOUND||code>=KSL_COMPOUND+p[6]||field>5)return 0;
-    if(field>=4)return p[482]?rd16(p+KSL_LAYER_RULE_AT-p[6]*4+(code-KSL_COMPOUND)*4+(field-4)*2):0;
+    if(code<KSL_COMPOUND||code>=KSL_COMPOUND+p[6]||field>6)return 0;
+    if(field>=4)return p[482]?ksl_timing_field(p+KSL_LAYER_RULE_AT-p[6]*4+(code-KSL_COMPOUND)*4,field):0;
     return rd16(p+ksl_compound_at(code-KSL_COMPOUND)+field*2);
 }
 

@@ -21,8 +21,7 @@ static uint16_t hold_field(const struct ksl_runtime *r,const uint8_t *p,uint16_t
     const uint8_t *t=ksl_typing(p);
     if(ksl_typing_size(p)!=32||!(t[14]&1))return 0;
     if(field==3)return t[15];
-    unsigned at=field==4?18:20;
-    return t[at]|(uint16_t)t[at+1]<<8;
+    return ksl_timing_field(t+18,field);
 }
 static void layer_sync(struct ksl_runtime *r,const struct ksl_io *io){
     uint16_t held=0;
@@ -201,8 +200,19 @@ static void pair_deferred_shift(struct ksl_runtime *r,const uint8_t *p,const str
         if(!released&&h->due-d->time>=(int64_t)(hold_field(r,p,d->code,2)/2)){d->hold=true;break;}
     }
 }
+// Prior idle follows resolved non-modifier presses, including tap/hold taps
+// at their original press time. Undecided modifiers must not poison a chord.
+static void note_non_mod(struct ksl_runtime *r,uint16_t code,int64_t at){
+    uint8_t key=code&255;
+    if((code<=0x1fff&&key>=4&&key<0xe0)||ksl_character(code)||ksl_shortcut(code)||(code>=KSE_UNICODE&&code<KSE_UNICODE+KSE_UNICODE_COUNT)){
+        if(!r->last_non_mod_valid||at>=r->last_non_mod_time){
+            r->last_non_mod_valid=true;r->last_non_mod_time=at;
+        }
+    }
+}
 static void hold_start(struct ksl_runtime *r,struct ksl_held *h,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io,unsigned reason){
     if(io->trace)io->trace(h->position,reason,h->hold,now);
+    note_non_mod(r,h->hold,now);
     h->resolved=true;h->due=INT64_MAX;
     // A resolved hold is not a typing tap; do not let Flow Tap force-tap a
     // subsequent home-row modifier pressed while this hold is active.
@@ -223,6 +233,7 @@ static void hold_end(struct ksl_runtime *r,struct ksl_held *h,const struct ksl_i
 }
 static void tap_start(struct ksl_runtime *r,struct ksl_held *h,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io,unsigned reason){
     if(io->trace)io->trace(h->position,reason,h->tap,now);
+    note_non_mod(r,h->tap,h->started);
     h->tap_active=true;h->due=INT64_MAX;
     if(ksl_character(h->tap)){if(!character(r,p,r->active,h->layer,h->tap,true,true,false,now,mods,caps,io))h->due=now+500;}
     else if(ksl_shortcut(h->tap)){h->output=ksl_shortcut_code(p,r->active,h->tap);if(h->output){ex_dyn_record(r,h->tap,true);ex_action(r,h->output,true,io);}}
@@ -267,7 +278,7 @@ void ksl_cancel(struct ksl_runtime *r,const struct ksl_io *io){
         else if(!r->held[i].hold&&ksl_shortcut(r->held[i].code)&&r->held[i].output)ex_action(r,r->held[i].output,false,io);
     }
     for(unsigned i=0;i<KSL_HELD;i++)if(r->characters[i].count){r->characters[i].count=1;ksl_character_release(r,r->characters[i].code,io);}
-    r->last_press_valid=r->last_tap_valid=false;
+    r->last_press_valid=r->last_tap_valid=r->last_non_mod_valid=false;
     r->deferred_count=0;memset(r->held,0,sizeof(r->held));r->draining=false;layer_sync(r,io);switch_ready(r);
 }
 void ksl_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io){
@@ -302,6 +313,7 @@ void ksl_tick(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mods,bo
 }
 static bool event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t code,bool down,int64_t now,uint8_t mods,bool caps,const struct ksl_io *io,unsigned force_tap,bool force_hold){
     if(!down)for(unsigned i=0;i<KSL_HELD;i++)if(r->held[i].used&&r->held[i].position==pos){code=r->held[i].code;break;}
+    if(down)note_non_mod(r,code,now);
     if(ex_event(r,p,pos,code,down,now,mods,caps,io))return true;
     struct ksl_held *found=NULL,*free=NULL;
     for(unsigned i=0;i<KSL_HELD;i++){
@@ -323,6 +335,7 @@ static bool event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t c
                     if(released.resolved)hold_end(r,&released,io);
                     if(tapped){
                         uint16_t tap=released.tap;
+                        note_non_mod(r,tap,released.started);
                         if(io->trace)io->trace(pos,released.resolved?KST_RETRO:KST_RELEASE,tap,now);
                         if(tap>=KSL_SELECT&&tap<=KSL_PREVIOUS){if(p[4])ksl_select(r,p,tap==KSL_NEXT?(r->active+1)%p[4]:tap==KSL_PREVIOUS?(r->active+p[4]-1)%p[4]:tap-KSL_SELECT);}
                         else output(r,p,r->active,released.layer,tap,false,now,mods,caps,io);
@@ -352,6 +365,8 @@ static bool event(struct ksl_runtime *r,const uint8_t *p,unsigned pos,uint16_t c
     if((code>=KSL_COMPOUND&&code<KSL_COMPOUND+KSL_ACTIONS)||ksl_managed_layer_tap(r,code)){
         free->tap=hold_field(r,p,code,0);free->hold=hold_field(r,p,code,1);free->due=now+hold_field(r,p,code,2);free->flags=hold_field(r,p,code,3);
         if(io->trace)io->trace(pos,KST_BIND,code,now);
+        unsigned idle=hold_field(r,p,code,6);
+        if(force_tap!=KST_QUICK&&idle&&r->last_non_mod_valid&&now>=r->last_non_mod_time&&now-r->last_non_mod_time<idle)force_tap=KST_PRIOR_IDLE;
         if(force_tap)tap_start(r,free,p,now,mods,caps,io,force_tap);
         else if(force_hold)hold_start(r,free,p,now,mods,caps,io,KST_FORCED);
         return true;
@@ -420,6 +435,9 @@ static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mod
                 }
                 if(e.down&&e.position!=h->position){
                     h->interrupted=true;
+                    // Decide from the first nested release, including ordinary
+                    // same-hand keys. The original hold deadline still wins.
+                    if(h->flags&KSL_TRIGGER_ON_RELEASE)continue;
                     unsigned first=io->hand&&!ksl_chordal_exempt(p,h->position)?io->hand(io->context,h->position):0;
                     unsigned second=io->hand&&!ksl_chordal_exempt(p,e.position)?io->hand(io->context,e.position):0;
                     if((h->flags&KSL_CHORDAL)&&first&&first==second){
@@ -433,14 +451,19 @@ static void drain(struct ksl_runtime *r,const uint8_t *p,int64_t now,uint8_t mod
                         hold_start(r,h,p,e.time,mods,caps,io,KST_PRESS);decided=true;break;
                     }
                 }
-                if(!e.down&&!(h->flags&KSL_TAP_PREFERRED)){
+                if(!e.down&&(!(h->flags&KSL_TAP_PREFERRED)||(h->flags&KSL_TRIGGER_ON_RELEASE))){
                     bool nested=false;
                     for(unsigned j=0;j<i;j++)if(r->deferred[j].position==e.position)nested=r->deferred[j].down;
                     if(nested){
                         unsigned first=io->hand&&!ksl_chordal_exempt(p,h->position)?io->hand(io->context,h->position):0;
                         unsigned second=io->hand&&!ksl_chordal_exempt(p,e.position)?io->hand(io->context,e.position):0;
                         if((h->flags&KSL_CHORDAL)&&first&&first==second)tap_start(r,h,p,e.time,mods,caps,io,KST_CHORDAL);
-                        else hold_start(r,h,p,e.time,mods,caps,io,KST_NESTED);
+                        else if(h->flags&KSL_TAP_PREFERRED){
+                            // First release allowed the hold, but only the deadline
+                            // can activate it. Ignore subsequent hand checks.
+                            h->flags&=~(KSL_CHORDAL|KSL_TRIGGER_ON_RELEASE);
+                            continue;
+                        }else hold_start(r,h,p,e.time,mods,caps,io,KST_NESTED);
                         decided=true;break;
                     }
                 }

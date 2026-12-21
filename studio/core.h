@@ -8,6 +8,7 @@
 #include "locales/alt_repeat.h"
 #include "tap_dance.h"
 #include "override_bridge.h"
+#define KS_SHOW_BATTERY 0x7e14
 #define KS_LAYERS 16
 #define KS_KEY_COUNT (KS_KEYS * KS_LAYERS)
 #define KS_ENCODER_AT KS_KEY_COUNT

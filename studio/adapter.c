@@ -544,6 +544,10 @@ static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
     c=ksl_binding(state.active.locales,locale_runtime.active,c);
     if(c==KS_RESET_KEY)return 0;
     if(locale_event(c,e,down))return 0;
+    if (c == KS_SHOW_BATTERY) {
+        if (down) ks_show_battery();
+        return 0;
+    }
     if(!locale_replaying)ks_oneshot_before(c,down);
     if(ks_oneshot_is_code(c)){ks_oneshot_handle(e.position,c,down,e.timestamp);return 0;}
     if(down&&!locale_replaying)ks_word_begin();

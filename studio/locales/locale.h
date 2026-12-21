@@ -16,6 +16,14 @@
 #define KSL_TAP_PREFERRED 2
 #define KSL_RETRO 4
 #define KSL_CHORDAL 8
+#define KSL_TRIGGER_ON_RELEASE 16
+// Quick Tap and Flow Tap keep their existing low bits. Their high five
+// bits each encode half of Prior idle. Bit 10 in either word stays reserved.
+static inline uint16_t ksl_timing_field(const uint8_t *t,unsigned field){
+    unsigned quick=t[0]|(unsigned)t[1]<<8,flow=t[2]|(unsigned)t[3]<<8;
+    if(field==6)return (quick>>11)|((flow>>11)<<5);
+    return (field==4?quick:flow)&0x7ff;
+}
 #define KSL_SELECT 0x7d80
 #define KSL_NEXT (KSL_SELECT+KSL_COMPUTERS)
 #define KSL_PREVIOUS (KSL_NEXT+1)

@@ -53,10 +53,10 @@ struct ksl_runtime {
     struct ksl_deferred deferred[KSL_DEFERRED];
     unsigned deferred_count;
     bool draining;
-    int64_t last_press_time, last_tap_time;
+    int64_t last_press_time, last_tap_time, last_non_mod_time;
     unsigned last_tap_position;
     uint16_t last_press_code, last_tap_code;
-    bool last_press_valid, last_tap_valid;
+    bool last_press_valid, last_tap_valid, last_non_mod_valid;
     struct ksl_held held[KSL_HELD];
     uint8_t active, requested, active_layer;
     uint16_t layer_inputs[KSL_LAYER_RULES], layer_state;

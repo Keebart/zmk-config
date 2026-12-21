@@ -14,6 +14,11 @@ extern void kdg_zmk_peer(uint32_t release,const uint8_t in[72]);
 #if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
 #include <zephyr/drivers/led_strip.h>
 #include <drivers/ext_power.h>
+#include <zmk/battery.h>
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO)
+// On the central, render.c already provides the LED chain map.
+#include "coordinates.h"
+#endif
 #endif
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
@@ -36,6 +41,41 @@ static const struct device *const power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power
 K_SEM_DEFINE(lighting_wake, 0, 1);
 static atomic_t refresh_output;
 void ks_lighting_wake(void){k_sem_give(&lighting_wake);}
+// Only the deadline crosses threads. Never modify the saved lighting or
+// the peer's streamed frame, so either can change while the gauge is visible.
+#define KS_BATTERY_MS 3000
+static struct k_spinlock battery_lock;
+static int64_t battery_until;
+static void battery_start(unsigned duration) {
+    k_spinlock_key_t key = k_spin_lock(&battery_lock);
+    battery_until = duration ? k_uptime_get() + duration : 0;
+    k_spin_unlock(&battery_lock, key);
+    ks_lighting_wake();
+}
+static int64_t battery_deadline(void) {
+    k_spinlock_key_t key = k_spin_lock(&battery_lock);
+    int64_t until = battery_until;
+    k_spin_unlock(&battery_lock, key);
+    return until;
+}
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_PERIPHERAL)
+void ks_show_battery(void) { battery_start(KS_BATTERY_MS); }
+#endif
+#if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+static void battery_overlay(uint8_t colors[KS_HALF_LEDS][3], uint8_t level) {
+    static const uint8_t bars[][3] = {{24,0,0}, {24,6,0}, {22,19,0}, {0,22,0}, {0,22,0}};
+    unsigned count = level && level <= 100 ? (level + 19) / 20 : 0;
+    memset(colors, 0, KS_HALF_LEDS * 3);
+    for (unsigned i = 0; i < KS_HALF_LEDS; i++) {
+        // Count outwards from the split, skipping Corne's display positions.
+        int pos = ks_led_positions[KS_IS_RIGHT_HALF * KS_HALF_LEDS + i];
+        int slot = KS_IS_RIGHT_HALF ? pos - (KS_KEYS == 46 ? 8 : 6) : 5 - pos;
+        if (slot < 0 || slot >= 5) continue;
+        if (!count && slot == 2) colors[i][2] = 20; // No sample yet.
+        if (slot < (int)count) memcpy(colors[i], bars[count - 1], 3);
+    }
+}
+#endif
 static int lighting_activity_event(const zmk_event_t *event){
     atomic_set(&refresh_output,1);ks_lighting_wake();return ZMK_EV_EVENT_BUBBLE;
 }
@@ -108,7 +148,7 @@ struct ks_peer_link {
     uint8_t previous_colors[KS_HALF_LEDS][3];
     uint8_t previous_power[12];
     uint8_t previous_test;
-    int64_t sent, power_sent, test_sent;
+    int64_t sent, power_sent, test_sent, battery_sent_until;
     uint16_t sequence;
     bool frame_sent;
     atomic_t display_identity;
@@ -255,6 +295,7 @@ static bool maintain_link(struct ks_peer_link *l, struct bt_conn *next, bool str
         memset(&l->discovery, 0, sizeof(l->discovery));
         l->mtu_exchange.func = mtu_exchanged;
         l->frame_sent = false;
+        l->battery_sent_until = 0;
         l->power_sent = 0;
         l->previous_test = 0;
         l->test_sent = 0;
@@ -350,6 +391,17 @@ static bool send_link_display(struct ks_peer_link *l, const uint8_t packet[KS_DI
     return bt_gatt_write_without_response(l->conn, atomic_get(&l->handle), packet,
                                           KS_DISPLAY_SYNC_SIZE, false) == 0;
 }
+// Send once per verified connection and press. If the TX queue is busy,
+// retry with only the time left, so a late peer never starts a fresh 3 s.
+static void send_link_battery(struct ks_peer_link *l, int64_t until) {
+    if (!until || until == l->battery_sent_until || !l->conn) return;
+    uint16_t handle = atomic_get(&l->handle);
+    int64_t ms = until - k_uptime_get();
+    if (!handle || ms <= 0) return;
+    uint8_t command[5] = {'B', 'L', 1, (uint8_t)ms, (uint8_t)(ms >> 8)};
+    if (!bt_gatt_write_without_response(l->conn, handle, command, sizeof(command), false))
+        l->battery_sent_until = until;
+}
 static bool send_link_frame(struct ks_peer_link *l, const uint8_t colors[KS_HALF_LEDS][3], uint16_t sequence) {
     if (!l->conn || !atomic_get(&l->handle) || bt_gatt_get_mtu(l->conn)<7+KS_HALF_LEDS*3)
         return false;
@@ -379,6 +431,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason) {
     // as older than the previous connection's counter.
     k_mutex_lock(&frame_mutex, K_FOREVER);
     ks_frames_disconnect(&frames);
+    battery_start(0);
     k_mutex_unlock(&frame_mutex);
     ks_led_test_set(0);
 }
@@ -396,6 +449,13 @@ static ssize_t receive(struct bt_conn *conn, const struct bt_gatt_attr *attr, co
         return BT_GATT_ERR(BT_ATT_ERR_WRITE_NOT_PERMITTED);
     k_mutex_lock(&frame_mutex, K_FOREVER);
     const uint8_t *packet=buf;
+    if (len == 5 && packet[0] == 'B' && packet[1] == 'L') {
+        unsigned duration = packet[3] | (packet[4] << 8);
+        bool valid = packet[2] == 1 && duration && duration <= KS_BATTERY_MS;
+        if (valid) battery_start(duration);
+        k_mutex_unlock(&frame_mutex);
+        return valid ? len : BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+    }
     if(len==4 && packet[0]=='L' && packet[1]=='T' && packet[2]==1 && packet[3]<=3) {
         k_mutex_unlock(&frame_mutex);ks_led_test_set(packet[3]);return len;
     }
@@ -442,6 +502,8 @@ static void run(void *a, void *b, void *c) {
     k_mutex_unlock(&frame_mutex);
 #endif
     for (;;) {
+        int64_t until = battery_deadline();
+        if (until && until <= k_uptime_get()) until = 0;
         uint8_t colors[KS_HALF_LEDS][3];
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
         uint8_t all[KS_KEYS][3], right[KS_HALF_LEDS][3];
@@ -468,6 +530,7 @@ static void run(void *a, void *b, void *c) {
             uint16_t h = (uint16_t)atomic_get(&l->handle);
             uint8_t role = (uint8_t)atomic_get(&l->role);
             if (!l->conn || !h) continue;
+            send_link_battery(l, until);
             if (memcmp(policy,l->previous_power,12) || !l->power_sent) {
                 if (!bt_gatt_write_without_response(l->conn,h,policy,12,false)) {
                     memcpy(l->previous_power,policy,12);l->power_sent=k_uptime_get();
@@ -506,6 +569,7 @@ static void run(void *a, void *b, void *c) {
         extern uint8_t ks_power_factor(void);if(!ks_power_factor())memset(colors,0,sizeof(colors));
 #endif
 #if !IS_ENABLED(CONFIG_KEEBART_STUDIO_DONGLE)
+        if (until) battery_overlay(colors, zmk_battery_state_of_charge());
         static uint8_t shown_test,shown_flags;
         bool force=atomic_set(&refresh_output,0)!=0;
         uint8_t current_test=test_channel();
@@ -517,12 +581,18 @@ static void run(void *a, void *b, void *c) {
         }
 #endif
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
-        k_sem_take(&lighting_wake, K_MSEC(dynamic || test ? 50 : 250));
+        int timeout = dynamic || test ? 50 : 250;
 #else
         // Render immediately when a complete frame arrives. The timeout only
         // checks the standalone idle state when central frames stop arriving.
-        k_sem_take(&lighting_wake, K_MSEC(current_test ? 50 : 1500));
+        int timeout = current_test ? 50 : 1500;
 #endif
+        if (until) {
+            int64_t remaining = until - k_uptime_get();
+            if (remaining <= 0) continue;
+            if (remaining < timeout) timeout = remaining;
+        }
+        k_sem_take(&lighting_wake, K_MSEC(timeout));
     }
 }
 K_THREAD_DEFINE(keebart_lighting_thread, 4096, run, NULL, NULL, NULL, 8, 0, 0);

@@ -5,8 +5,8 @@
 #ifdef KEEBART_STUDIO_PHYSICAL
 #include "physical/physical.h"
 #endif
-#define KEEBART_RELEASE_ID 2026122001u
-#define KEEBART_BT_MIN_PERIPHERAL_RELEASE_ID 2026121801u
+#define KEEBART_RELEASE_ID 2026122102u
+#define KEEBART_BT_MIN_PERIPHERAL_RELEASE_ID 2026122102u
 #define KEEBART_RELEASE_BYTES 12
 static inline void keebart_release(uint8_t out[12], uint16_t model, uint8_t role, uint8_t storage) {
     memcpy(out,"KSV1",4);
