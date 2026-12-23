@@ -517,6 +517,10 @@ void ks_handle(struct ks_state *s, const uint8_t *in, size_t len, uint8_t out[32
             break;
         }
         defaults(&s->staged, stock);
+        if (!ksl_stock_encoders(s->staged.locales, ksl_encoder_mask(s->active.locales), KS_ENCODERS)) {
+            out[5] = 2;
+            break;
+        }
         s->staged.generation = s->active.generation + 1;
         s->staged.crc = ks_crc(&s->staged, offsetof(struct ks_config, crc));
         if (!ks_config_valid(&s->staged)) {

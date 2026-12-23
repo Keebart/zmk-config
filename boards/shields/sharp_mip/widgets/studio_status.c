@@ -38,6 +38,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include "status.h"
 
 extern void ks_display_layer_name(unsigned layer, char *out, size_t size);
+extern void ks_display_computer(uint8_t *, uint8_t *, char [33]);
 extern bool ks_display_last_key(char *out, size_t size);
 extern bool is_caps_word_on(void);
 extern uint8_t get_oneshot_mods(void);
@@ -392,6 +393,7 @@ static void studio_input_work_fn(struct k_work *work) {
     if (ks_display_last_key(text, sizeof(text))) {
         copy_ascii_bounded(studio_state.last_key, sizeof(studio_state.last_key), text);
     }
+    ks_display_computer(&studio_state.computer, &studio_state.computer_count, studio_state.computer_name);
     studio_state.mods = pack_mods(zmk_hid_get_explicit_mods() | get_oneshot_mods());
     studio_state.locks = read_locks();
     studio_mip_flush();
@@ -428,6 +430,7 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     refresh_peripheral_battery();
     refresh_output_fields();
     refresh_layer_fields();
+    ks_display_computer(&studio_state.computer, &studio_state.computer_count, studio_state.computer_name);
     studio_state.mods = pack_mods(zmk_hid_get_explicit_mods() | get_oneshot_mods());
     studio_state.locks = read_locks();
 

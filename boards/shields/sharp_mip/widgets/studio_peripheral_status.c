@@ -68,6 +68,10 @@ static void studio_mip_flush(void) {
             studio_state.active_profile = studio_central_sync.active_profile;
             studio_state.profiles_bonded = studio_central_sync.profiles_bonded;
             studio_state.profiles_connected = studio_central_sync.profiles_connected;
+            studio_state.computer = studio_central_sync.computer;
+            studio_state.computer_count = studio_central_sync.computer_count;
+            memcpy(studio_state.computer_name, studio_central_sync.computer_name,
+                   sizeof(studio_state.computer_name));
             studio_state.layer = studio_central_sync.layer;
             studio_state.mods = studio_central_sync.mods;
             studio_state.locks = studio_central_sync.locks;
@@ -81,6 +85,9 @@ static void studio_mip_flush(void) {
             studio_state.active_profile = 0u;
             studio_state.profiles_bonded = 0u;
             studio_state.profiles_connected = 0u;
+            studio_state.computer = 0;
+            studio_state.computer_count = 0;
+            studio_state.computer_name[0] = '\0';
             studio_state.layer = 0u;
             studio_state.mods = 0u;
             studio_state.locks = 0u;

@@ -52,6 +52,9 @@ typedef struct {
     uint32_t now_ms;                      /* event timestamp (avoid polling loops on battery!) */
     char layer_name[33];                  /* NUL-terminated custom Studio layer name */
     char last_key[24];                    /* NUL-terminated last key label */
+    uint8_t computer;       /* Active Studio bindings, 1..6. Zero when unavailable. */
+    uint8_t computer_count; /* Number of configured Studio computers. */
+    char computer_name[33]; /* NUL-terminated display label, independent of the BT slot. */
 } ksm_state_t;
 
 /* Every Sharp MiP preset implements these two renderers.

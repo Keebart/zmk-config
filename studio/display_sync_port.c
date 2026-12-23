@@ -31,6 +31,7 @@
 #include <zmk/keymap.h>
 
 extern void ks_display_layer_name(unsigned layer, char *out, size_t size);
+extern void ks_display_computer(uint8_t *, uint8_t *, char [33]);
 extern bool ks_display_last_key(char *out, size_t size);
 extern bool is_caps_word_on(void);
 extern uint8_t get_oneshot_mods(void);
@@ -152,6 +153,7 @@ static bool refresh_sync_locked(void) {
         copy_ascii_bounded(next.last_key, sizeof(next.last_key), key_text);
     }
 
+    ks_display_computer(&next.computer, &next.computer_count, next.computer_name);
     next.mods = pack_mods(zmk_hid_get_explicit_mods() | get_oneshot_mods());
     next.locks = read_locks();
 #if IS_ENABLED(CONFIG_ZMK_WPM)

@@ -429,6 +429,47 @@ const uint8_t *ksl_typing(const uint8_t *p){
  return p+at;
 }
 
+uint8_t ksl_encoder_mask(const uint8_t *p) {
+    const uint8_t *t = ksl_typing(p);
+    return ksl_typing_size(p) == 32 && (t[14] & 4) ? t[27] : 0;
+}
+
+// Only called on fresh, validated stock records. Keep the physical positions,
+// never any user actions, names, or other typing settings.
+bool ksl_stock_encoders(uint8_t *stock, uint8_t mask, unsigned count) {
+    if (count > 4) return false;
+    mask &= (1u << count) - 1u;
+    if (!mask) return true;
+    if (ksl_typing_size(stock)) return false;
+    unsigned start = macro_names_end(stock) - macro_names_size(stock);
+    unsigned end = typing_end(stock);
+    if (start < ksl_prefix_end(stock) + 32 || start > end) return false;
+    memmove(stock + start - 32, stock + start, end - start);
+    stock[7] |= 8;
+    uint8_t *t = stock + end - 32;
+    memset(t, 0, 32);
+    t[14] = 4;
+    t[27] = mask;
+    t[31] = 0xa1;
+    uint32_t crc = ksl_crc(stock, KSL_CRC_AT);
+    for (unsigned i = 0; i < 4; i++) stock[KSL_CRC_AT+i] = crc >> (8*i);
+    return ksl_valid(stock);
+}
+
+// Preset fonts use printable ASCII. Replace each unsupported code point once.
+uint8_t ksl_display_computer(const uint8_t *p, unsigned active, uint8_t *count, char name[33]) {
+    memset(name, 0, 33);
+    *count = p[4] <= KSL_COMPUTERS ? p[4] : 0;
+    if (active >= *count) return 0;
+    const uint8_t *slot = p + 8 + active * 36;
+    unsigned n = 0;
+    for (unsigned i = 0; i < slot[3] && i < 32; ++i) {
+        uint8_t c = slot[4+i];
+        if ((c & 0xc0) != 0x80) name[n++] = c >= 32 && c < 127 ? (char)c : '?';
+    }
+    return active + 1;
+}
+
 #include "display_labels.inc"
 
 char ksl_ascii(const uint8_t *p,unsigned computer,uint16_t code,uint8_t mods){

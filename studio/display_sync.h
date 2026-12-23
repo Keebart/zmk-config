@@ -9,7 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#define KS_DISPLAY_SYNC_SIZE 38u
+// v2 adds a separate Studio computer number, count and 32 printable name bytes.
+#define KS_DISPLAY_SYNC_SIZE 72u
 #define KS_DISPLAY_SYNC_TEXT_LEN 12u
 
 struct ks_display_sync_state {
@@ -23,6 +24,8 @@ struct ks_display_sync_state {
     uint8_t wpm;                /* 0..255 */
     char layer_name[KS_DISPLAY_SYNC_TEXT_LEN + 1u];
     char last_key[KS_DISPLAY_SYNC_TEXT_LEN + 1u];
+    uint8_t computer, computer_count;
+    char computer_name[33];
 };
 
 static inline uint16_t ks_display_sync_crc(const uint8_t *data, size_t len) {
@@ -61,8 +64,8 @@ static inline void ks_display_sync_encode(const struct ks_display_sync_state *s,
     memset(out, 0, KS_DISPLAY_SYNC_SIZE);
     out[0] = (uint8_t)'D';
     out[1] = (uint8_t)'S';
-    out[2] = 1u;
-    out[3] = 32u;
+    out[2] = 2u;
+    out[3] = KS_DISPLAY_SYNC_SIZE - 6u;
     if (s) {
         out[4] = s->transport <= 1u ? s->transport : 1u;
         out[5] = s->active_profile < 5u ? s->active_profile : 0u;
@@ -74,10 +77,15 @@ static inline void ks_display_sync_encode(const struct ks_display_sync_state *s,
         out[11] = s->wpm;
         ks_display_sync_pack_ascii(out + 12u, s->layer_name, KS_DISPLAY_SYNC_TEXT_LEN);
         ks_display_sync_pack_ascii(out + 24u, s->last_key, KS_DISPLAY_SYNC_TEXT_LEN);
+        if (s->computer && s->computer <= s->computer_count && s->computer_count <= 6u) {
+            out[36] = s->computer;
+            out[37] = s->computer_count;
+            ks_display_sync_pack_ascii(out + 38u, s->computer_name, 32u);
+        }
     }
-    uint16_t crc = ks_display_sync_crc(out, 36u);
-    out[36] = (uint8_t)(crc & 0xffu);
-    out[37] = (uint8_t)(crc >> 8);
+    uint16_t crc = ks_display_sync_crc(out, KS_DISPLAY_SYNC_SIZE - 2u);
+    out[KS_DISPLAY_SYNC_SIZE - 2u] = (uint8_t)(crc & 0xffu);
+    out[KS_DISPLAY_SYNC_SIZE - 1u] = (uint8_t)(crc >> 8);
 }
 
 static inline bool ks_display_sync_decode(const uint8_t *pkt, unsigned len,
@@ -85,14 +93,14 @@ static inline bool ks_display_sync_decode(const uint8_t *pkt, unsigned len,
     if (!pkt || !out || len != KS_DISPLAY_SYNC_SIZE) {
         return false;
     }
-    if (pkt[0] != (uint8_t)'D' || pkt[1] != (uint8_t)'S' || pkt[2] != 1u || pkt[3] != 32u) {
+    if (pkt[0] != (uint8_t)'D' || pkt[1] != (uint8_t)'S' || pkt[2] != 2u || pkt[3] != KS_DISPLAY_SYNC_SIZE - 6u) {
         return false;
     }
-    uint16_t expected = (uint16_t)pkt[36] | ((uint16_t)pkt[37] << 8);
-    if (ks_display_sync_crc(pkt, 36u) != expected) {
+    uint16_t expected = (uint16_t)pkt[len - 2u] | ((uint16_t)pkt[len - 1u] << 8);
+    if (ks_display_sync_crc(pkt, len - 2u) != expected) {
         return false;
     }
-    if (pkt[4] > 1u || pkt[5] >= 5u) {
+    if (pkt[4] > 1u || pkt[5] >= 5u || pkt[36] > pkt[37] || pkt[37] > 6u || (!pkt[36] && pkt[37])) {
         return false;
     }
     memset(out, 0, sizeof(*out));
@@ -104,6 +112,9 @@ static inline bool ks_display_sync_decode(const uint8_t *pkt, unsigned len,
     out->mods = (uint8_t)(pkt[9] & 0x0fu);
     out->locks = (uint8_t)(pkt[10] & 0x0fu);
     out->wpm = pkt[11];
+    out->computer = pkt[36];
+    out->computer_count = pkt[37];
+    if (out->computer) ks_display_sync_unpack_ascii(out->computer_name, pkt + 38u, 32u);
     ks_display_sync_unpack_ascii(out->layer_name, pkt + 12u, KS_DISPLAY_SYNC_TEXT_LEN);
     ks_display_sync_unpack_ascii(out->last_key, pkt + 24u, KS_DISPLAY_SYNC_TEXT_LEN);
     return true;

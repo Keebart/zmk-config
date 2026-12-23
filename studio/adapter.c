@@ -52,6 +52,7 @@ void ksn_handle(const uint8_t[32],uint8_t[32],bool);
 #include <zephyr/usb/class/usb_hid.h>
 #include <zmk/behavior.h>
 #include <zmk/endpoints.h>
+#include <zmk/ble.h>
 #include <zmk/events/endpoint_changed.h>
 #include <zmk/events/ble_active_profile_changed.h>
 #include <zmk/events/activity_state_changed.h>
@@ -701,6 +702,23 @@ static int execute(uint16_t c, struct zmk_behavior_binding_event e, bool down) {
     if (direct) locale_direct_kp--;
     return ret;
 }
+// Query the routed HID endpoint, independent of the preferred transport, charging
+// state and display hardware. A KVM can temporarily take USB out of service.
+static uint32_t output_indicator(void) {
+    enum zmk_transport transport = zmk_endpoints_selected().transport;
+    if (transport == ZMK_TRANSPORT_USB) return kse_output_indicator(true, zmk_usb_is_hid_ready());
+    if (transport == ZMK_TRANSPORT_BLE) return kse_output_indicator(false, zmk_ble_active_profile_is_connected());
+    return 0;
+}
+static bool layer_has_output_indicator(unsigned layer) {
+    if (layer >= KS_LAYERS) return false;
+    const uint8_t *rules = state.active.palette + KS_KEY_COUNT * 3 + layer * KS_KEYS * 4;
+    for (unsigned i = 0; i < KS_KEYS; i++) {
+        uint8_t rule = rules[i * 4];
+        if (rule == KSE_RULE_USB_OUTPUT || rule == KSE_RULE_BLUETOOTH_OUTPUT) return true;
+    }
+    return false;
+}
 bool ks_frame(uint8_t out[KS_KEYS][3]) {
     k_mutex_lock(&state_mutex, K_FOREVER);
     enum zmk_activity_state activity = zmk_activity_get_state();
@@ -711,11 +729,11 @@ bool ks_frame(uint8_t out[KS_KEYS][3]) {
     uint32_t extra = ksl_extra_indicators(&locale_runtime, now) |
                      (macro_vm.active ? KSE_INDICATOR_MACRO_PLAYING : 0u) |
                      kse_status_indicators(ks_word_active(), ks_oneshot_indicator_mods());
+    unsigned layer = zmk_keymap_highest_layer_active();
     uint32_t locks = (uint32_t)host_locks | extra;
+    if (awake && layer_has_output_indicator(layer)) locks |= output_indicator();
     uint8_t factor=(unsigned)kse_brightness(state.active.locales,k_uptime_get_32()-lighting_activity,locale_runtime.extended.dim_soon)*kspw_factor(state.active.locales)/255;
-    ks_render_scaled(&renderer, &state.active, zmk_keymap_highest_layer_active(), locks, awake,
-                     now, factor, out);
-    unsigned layer=zmk_keymap_highest_layer_active();
+    ks_render_scaled(&renderer, &state.active, layer, locks, awake, now, factor, out);
     bool animation=!state.active.mode || (((unsigned)state.active.animation_layers[0] | (unsigned)state.active.animation_layers[1]<<8)&(1u<<layer));
     bool streaming = awake && state.active.lighting[5] && factor && (animation || kse_options(state.active.locales)[20] || kse_options(state.active.locales)[21] || (extra & (KSE_INDICATOR_MACRO_RECORDING | KSE_INDICATOR_MACRO_PLAYING | KSE_INDICATOR_LEADER_ACTIVE | KSE_INDICATOR_LEADER_SUCCESS | KSE_INDICATOR_LEADER_FAIL)) != 0 || ksl_dynamic_macro_recording(&locale_runtime) || ksl_dynamic_macro_playing(&locale_runtime) || ksl_leader_feedback(&locale_runtime, now, NULL) != 0 || macro_vm.active);
     k_mutex_unlock(&state_mutex);

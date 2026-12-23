@@ -85,6 +85,9 @@ void ksl_layer_name(const uint8_t *, unsigned, char *, size_t);
 void ksl_macro_name(const uint8_t *, unsigned, char *, size_t);
 void ksl_key_label(const uint8_t *,unsigned,uint16_t,const uint16_t *,char *,size_t);
 
+uint8_t ksl_encoder_mask(const uint8_t *record);
+bool ksl_stock_encoders(uint8_t *stock, uint8_t mask, unsigned count);
+uint8_t ksl_display_computer(const uint8_t *record, unsigned active, uint8_t *count, char name[33]);
 unsigned ksl_typing_size(const uint8_t *p);
 uint16_t ksl_tap_delay(const uint8_t *p,uint16_t code);
 uint16_t ksl_hold_term(const uint8_t *p);

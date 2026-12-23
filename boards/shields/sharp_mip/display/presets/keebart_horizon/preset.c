@@ -410,6 +410,12 @@ void ksm_preset_render_left(uint8_t fb[KSM_FB_BYTES], const ksm_state_t *s) {
                                    (s->profiles_bonded & bit) != 0, is_usb);
     }
 
+    /* The binding profile is independent of the five Bluetooth slots. */
+    if (s->computer_count > 1 && s->computer) {
+        const char pc[] = {'P', 'C', (char)('0' + s->computer), 0};
+        draw_centered_fitted(fb, 23, 22, 51, pc, 1);
+    }
+
     /* 3. Active Layer Hero Pill + Geometric Layer Pips (y = 65..87) */
     ksm_fill_rrect(fb, 4, 65, 60, 17, 4, 1);
     const char *lname = s->layer_name[0] ? s->layer_name : "BASE";

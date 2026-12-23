@@ -88,7 +88,14 @@ void ks_locale_character_release(uint16_t code){ksl_character_release(&locale_ru
 void ks_locale_character_emit(uint16_t code,uint8_t mods){ksl_emit_character(state.active.locales,locale_runtime.active,code,mods,(host_locks&2)!=0,&locale_io);}
 static void locale_work_run(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(locale_work,locale_work_run);
-static void locale_schedule(void){int64_t due=ksl_deadline(&locale_runtime);if(locale_runtime.switching&&!state.pressed)due=MIN(due,k_uptime_get()+1);if(due!=INT64_MAX)k_work_reschedule(&locale_work,K_MSEC(MAX(1,due-k_uptime_get())));}
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
+static void display_computer_changed(void);
+#endif
+static void locale_schedule(void){
+#if IS_ENABLED(CONFIG_KEEBART_STUDIO)
+    display_computer_changed();
+#endif
+    int64_t due=ksl_deadline(&locale_runtime);if(locale_runtime.switching&&!state.pressed)due=MIN(due,k_uptime_get()+1);if(due!=INT64_MAX)k_work_reschedule(&locale_work,K_MSEC(MAX(1,due-k_uptime_get())));}
 static void locale_work_run(struct k_work *work){
     k_mutex_lock(&state_mutex,K_FOREVER);
     int64_t now=k_uptime_get();
@@ -132,6 +139,22 @@ static unsigned display_computer;
 static bool display_has_key;
 static void display_key_refresh(struct k_work *work){(void)work;raise_ks_display_key_changed((struct ks_display_key_changed){.sequence=0});}
 K_WORK_DELAYABLE_DEFINE(display_key_work,display_key_refresh);
+// Only publish an applied switch. Held keys can defer a requested switch.
+static void display_computer_changed(void) {
+    static unsigned shown;
+    if (shown != locale_runtime.active) {
+        shown = locale_runtime.active;
+        k_work_reschedule(&display_key_work, K_NO_WAIT);
+    }
+}
+void ks_display_computer(uint8_t *number, uint8_t *count, char name[33]) {
+    if (k_mutex_lock(&state_mutex, K_NO_WAIT)) {
+        k_work_reschedule(&display_key_work, K_MSEC(20));
+        return;
+    }
+    *number = ksl_display_computer(state.active.locales, locale_runtime.active, count, name);
+    k_mutex_unlock(&state_mutex);
+}
 static void display_key_pressed(uint16_t code){
     display_keycode=code;display_computer=locale_runtime.active;display_has_key=true;
     k_work_reschedule(&display_key_work,K_MSEC(20));
@@ -161,7 +184,7 @@ static void locale_load(bool preserve_typing){
     ks_power_sync_display_dark(kspw_display_dark(state.active.locales));
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
     k_work_reschedule(&locale_display_work, K_NO_WAIT);
-    if(display_has_key)k_work_reschedule(&display_key_work,K_MSEC(20));
+    k_work_reschedule(&display_key_work,K_MSEC(20));
 #endif
     if(initialized&&active<state.active.locales[4])locale_runtime.active=active;
     locale_endpoint();
@@ -170,6 +193,7 @@ static void locale_endpoint(void){
     locale_cancel();locale_runtime.guarded=state.pressed!=0;struct zmk_endpoint_instance endpoint=zmk_endpoints_selected();
     locale_os_endpoint(endpoint.transport==ZMK_TRANSPORT_USB);
     if(endpoint.transport==ZMK_TRANSPORT_BLE)ksl_select(&locale_runtime,state.active.locales,ksl_bluetooth(state.active.locales,endpoint.ble.profile_index,locale_runtime.active));
+    locale_schedule();
 }
 static bool locale_event(uint16_t code,struct zmk_behavior_binding_event event,bool down){
     if(locale_replaying&&!ksl_supported(code))return false;
