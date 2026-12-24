@@ -33,31 +33,18 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #endif
 
 #include "display_event.h"
-#include "mip_boot_bitmaps.h"
-#include "mip_canvas.h"
 #include "status.h"
+#include "mip_output.h"
 
 extern void ks_display_layer_name(unsigned layer, char *out, size_t size);
 extern void ks_display_computer(uint8_t *, uint8_t *, char [33]);
 extern bool ks_display_last_key(char *out, size_t size);
 extern bool is_caps_word_on(void);
 extern uint8_t get_oneshot_mods(void);
-extern bool ks_power_display_dark(void);
 extern bool ks_power_swap_displays(void);
 
-#define KSM_PHYS_W 160
-#define KSM_PHYS_H 68
-#define KSM_SPLASH_DURATION_MS 2500u
-
 static sys_slist_t widgets = SYS_SLIST_STATIC_INIT(&widgets);
-static lv_color_t studio_cbuf[KSM_PHYS_W * KSM_PHYS_H];
-static uint8_t studio_fb[KSM_FB_BYTES];
-static uint8_t studio_prev_fb[KSM_FB_BYTES];
-static bool studio_fb_valid;
-static bool studio_prev_dark;
-static bool studio_splash_active;
 static ksm_state_t studio_state;
-static lv_obj_t *studio_canvas;
 
 static uint8_t pack_mods(zmk_mod_flags_t raw) {
     uint8_t m = 0;
@@ -111,61 +98,17 @@ static void copy_ascii_bounded(char *dst, size_t dst_size, const char *src) {
     dst[n] = '\0';
 }
 
-/* Blit 68x160 portrait framebuffer onto 160x68 physical Sharp MiP canvas.
- * Matches legacy sharp_mip rotation:
- *  - Default (Corne BT, Piantor BT): +90 deg CW  -> phys(159 - py, px)
- *  - CONFIG_SHARP_MIP_ROTATE_180 (Sofle BT): -90 deg CCW -> phys(py, 67 - px)
- *
- * Sharp LS011B7DH03 via Zephyr PIXEL_FORMAT_MONO01:
- *  - lv_color_black() (0) drives reflective silver pixels
- *  - lv_color_white() (1) drives dark absorbing ink pixels
- * Light mode (default, dark == false): dark ink foreground on reflective silver background.
- * Dark mode (dark == true): reflective silver foreground on dark matte background.
- */
-static void studio_mip_flush(void) {
-    if (!studio_canvas) {
-        return;
-    }
-    if (studio_splash_active) {
-        memcpy(studio_fb, KSM_BOOT_BITMAP, sizeof(studio_fb));
+static void studio_render_preset(void) {
+    studio_state.now_ms = (uint32_t)k_uptime_get();
+    if (ks_power_swap_displays()) {
+        // The right layout's battery indicator follows the physical screen.
+        ksm_state_t local = studio_state;
+        local.peripheral_battery = local.central_battery;
+        local.peripheral_charging = local.central_charging;
+        ksm_preset_render_right(studio_fb, &local);
     } else {
-        studio_state.now_ms = (uint32_t)k_uptime_get();
-        if (ks_power_swap_displays()) {
-            // The right layout's battery indicator follows the physical screen.
-            ksm_state_t local = studio_state;
-            local.peripheral_battery = local.central_battery;
-            local.peripheral_charging = local.central_charging;
-            ksm_preset_render_right(studio_fb, &local);
-        } else {
-            ksm_preset_render_left(studio_fb, &studio_state);
-        }
+        ksm_preset_render_left(studio_fb, &studio_state);
     }
-
-    const bool dark = ks_power_display_dark();
-    if (studio_fb_valid && dark == studio_prev_dark &&
-        memcmp(studio_fb, studio_prev_fb, sizeof(studio_fb)) == 0) {
-        return;
-    }
-    memcpy(studio_prev_fb, studio_fb, sizeof(studio_fb));
-    studio_fb_valid = true;
-    studio_prev_dark = dark;
-
-    const lv_color_t fg = dark ? lv_color_black() : lv_color_white();
-    const lv_color_t bg = dark ? lv_color_white() : lv_color_black();
-    for (int py = 0; py < (int)KSM_HEIGHT; py++) {
-        for (int px = 0; px < (int)KSM_WIDTH; px++) {
-            uint8_t on = ksm_get_px(studio_fb, px, py);
-#ifdef CONFIG_SHARP_MIP_ROTATE_180
-            int lx = py;
-            int ly = ((int)KSM_WIDTH - 1) - px;
-#else
-            int lx = ((int)KSM_HEIGHT - 1) - py;
-            int ly = px;
-#endif
-            studio_cbuf[ly * KSM_PHYS_W + lx] = on ? fg : bg;
-        }
-    }
-    lv_obj_invalidate(studio_canvas);
 }
 
 static void studio_theme_work_fn(struct k_work *work) {
@@ -186,6 +129,8 @@ static void studio_splash_end_fn(struct k_work *work) {
     if (!studio_splash_active) {
         return;
     }
+    ks_mip_stop_lvgl();
+    studio_fb_valid = false;
     studio_splash_active = false;
     studio_mip_flush();
 }
@@ -420,9 +365,6 @@ ZMK_SUBSCRIPTION(widget_studio_input, zmk_hid_indicators_changed);
 
 int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     memset(&studio_state, 0, sizeof(studio_state));
-    studio_fb_valid = false;
-    studio_prev_dark = false;
-    studio_splash_active = true;
     studio_state.central_battery = zmk_battery_state_of_charge();
 #if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     studio_state.central_charging = zmk_usb_is_powered() ? 1u : 0u;
@@ -437,12 +379,8 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     widget->obj = lv_obj_create(parent);
     lv_obj_set_size(widget->obj, KSM_PHYS_W, KSM_PHYS_H);
 
-    studio_canvas = lv_canvas_create(widget->obj);
-    lv_obj_align(studio_canvas, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_canvas_set_buffer(studio_canvas, studio_cbuf, KSM_PHYS_W, KSM_PHYS_H, LV_IMG_CF_TRUE_COLOR);
-
     sys_slist_append(&widgets, &widget->node);
-    studio_mip_flush();
+    studio_mip_init(widget->obj);
     k_work_reschedule_for_queue(zmk_display_work_q(), &studio_splash_work,
                                 K_MSEC(KSM_SPLASH_DURATION_MS));
 

@@ -44,7 +44,7 @@ typedef struct {
     uint8_t profiles_connected; /* bitmask bit i = profile i connected */
 
     /* Typing & keyboard state */
-    uint8_t layer;                        /* 0..7 active layer index */
+    uint8_t layer;                        /* 0..15 active layer index */
     uint8_t mods;                         /* KSM_MOD_* bitmask */
     uint8_t locks;                        /* KSM_LOCK_* bitmask */
     uint8_t wpm;                          /* current WPM */

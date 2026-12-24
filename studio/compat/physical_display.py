@@ -14,4 +14,38 @@ source=source.replace('#if IS_ENABLED(CONFIG_ZMK_DISPLAY_BLANK_ON_IDLE)', '#if 1
 needle='    case ZMK_ACTIVITY_IDLE:\n'
 assert source.count(needle)==1
 source=source.replace(needle, needle+'        { extern bool ks_power_display_blank(void); if(!ks_power_display_blank()){start_display_updates();break;} }\n')
+# Once the splash ends the Studio widget owns the panel and reuses the
+# LVGL canvas memory. Stop periodic wakeups and suppress any already queued tick.
+for needle, replacement in [
+    ('void display_tick_cb(struct k_work *work) { lv_task_handler(); }', """
+#if IS_ENABLED(CONFIG_SHARP_MIP_WIDGET_STATUS)
+static bool ks_mip_direct;
+extern void ks_mip_set_blanked(bool blanked);
+#endif
+
+void display_tick_cb(struct k_work *work) {
+#if IS_ENABLED(CONFIG_SHARP_MIP_WIDGET_STATUS)
+    if (ks_mip_direct) return;
+#endif
+    lv_task_handler();
+}"""),
+    ('K_TIMER_DEFINE(display_timer, display_timer_cb, NULL);', """K_TIMER_DEFINE(display_timer, display_timer_cb, NULL);
+#if IS_ENABLED(CONFIG_SHARP_MIP_WIDGET_STATUS)
+void ks_mip_stop_lvgl(void) {
+    ks_mip_direct = true;
+    k_timer_stop(&display_timer);
+}
+#endif"""),
+    ('    display_blanking_off(display);', """    display_blanking_off(display);
+#if IS_ENABLED(CONFIG_SHARP_MIP_WIDGET_STATUS)
+    ks_mip_set_blanked(false);
+    if (ks_mip_direct) return;
+#endif"""),
+    ('    display_blanking_on(display);', """#if IS_ENABLED(CONFIG_SHARP_MIP_WIDGET_STATUS)
+    ks_mip_set_blanked(true);
+#endif
+    display_blanking_on(display);"""),
+]:
+    assert source.count(needle) == 1, 'Pinned ZMK display lifecycle changed'
+    source = source.replace(needle, replacement)
 Path(sys.argv[2]).write_text(source)
