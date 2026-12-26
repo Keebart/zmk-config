@@ -16,7 +16,7 @@ static inline void ks_dfu_cancel(struct ks_dfu *s) {
     // Keep consuming a captured key through release, even on USB loss.
 }
 static inline bool ks_dfu_key(struct ks_dfu *s, unsigned pos, bool down, int64_t now) {
-    if (pos != KS_BOOTMAGIC_LEFT) {
+    if (pos != (KS_IS_RIGHT_HALF ? KS_BOOTMAGIC_RIGHT : KS_BOOTMAGIC_LEFT)) {
         if (down) ks_dfu_cancel(s);
         return false;
     }
@@ -30,6 +30,17 @@ static inline bool ks_dfu_key(struct ks_dfu *s, unsigned pos, bool down, int64_t
     s->since = now;
     s->captured = s->holding = true;
     return true;
+}
+
+static inline uint16_t ks_dfu_hold(struct ks_dfu *s, unsigned key, int64_t now, uint64_t pressed) {
+    if (now >= s->until || (pressed & ~(1ULL << key)))
+        ks_dfu_cancel(s);
+    if (!pressed && !s->captured) s->until = now + 1000;
+    if (!s->holding || pressed != (1ULL << key)) return 0;
+    s->until = now + 1000;
+    if (now - s->since < 2500) return (uint16_t)(now - s->since);
+    ks_dfu_cancel(s);
+    return 2500;
 }
 
 static inline bool ks_dfu_request(struct ks_dfu *s, const uint8_t in[32], uint8_t out[32],
@@ -49,18 +60,11 @@ static inline bool ks_dfu_request(struct ks_dfu *s, const uint8_t in[32], uint8_
         out[5] = 5;
         return false;
     }
-    if (now >= s->until || (pressed & ~(1ULL << KS_BOOTMAGIC_LEFT)))
-        ks_dfu_cancel(s);
-    if (!pressed && !s->captured) s->until = now + 1000;
-    if (!s->holding || pressed != (1ULL << KS_BOOTMAGIC_LEFT)) return false;
-    s->until = now + 1000;
+    uint16_t ms = ks_dfu_hold(s, KS_BOOTMAGIC_LEFT, now, pressed);
     if (timed) {
-        uint16_t ms = now - s->since >= 2500 ? 2500 : (uint16_t)(now - s->since);
         out[7] = (uint8_t)ms;
         out[8] = (uint8_t)(ms >> 8);
     }
-    if (now - s->since < 2500) return false;
-    ks_dfu_cancel(s);
-    out[6] = 1;
-    return true;
+    out[6] = ms == 2500;
+    return out[6];
 }

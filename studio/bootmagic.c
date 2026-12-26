@@ -11,6 +11,9 @@
 
 #include "bootmagic.h"
 #include "hardware.h"
+#ifdef CONFIG_KEEBART_RIGHT_DFU
+#include "right_dfu.h"
+#endif
 
 extern int __real_usb_enable(usb_dc_status_callback status_cb);
 
@@ -58,6 +61,11 @@ static void bootmagic_usb_status_cb(enum usb_dc_status_code status, const uint8_
             usb_host_seen = true;
         }
     }
+#ifdef CONFIG_KEEBART_RIGHT_DFU
+    if (status == USB_DC_DISCONNECTED || status == USB_DC_RESET || status == USB_DC_SUSPEND) {
+        right_dfu_disconnect();
+    }
+#endif
     bool trig = ks_bootmagic_usb(&bootmagic, usb_vbus_seen, usb_vbus_seen && usb_host_seen);
     irq_unlock(key);
     if (trig) {
@@ -90,6 +98,13 @@ static int bootmagic_event(const zmk_event_t *eh) {
             return 0;
         }
         unsigned int key = irq_lock();
+#ifdef CONFIG_KEEBART_RIGHT_DFU
+        // Consume a captured key through release before the split listener can forward it.
+        if (right_dfu_key(pos->position, pos->state)) {
+            irq_unlock(key);
+            return ZMK_EV_EVENT_HANDLED;
+        }
+#endif
         bool trig = ks_bootmagic_key(&bootmagic, pos->position, pos->state, k_uptime_get_32());
         irq_unlock(key);
         if (trig) {

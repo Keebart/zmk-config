@@ -22,9 +22,9 @@ static void display_key_text(char out[192],const char *input,const lv_font_t *fo
 }
 static void last_key_update(struct k_work *work) {
     (void)work;
-    extern bool ks_display_last_key(char *,size_t);
+    extern bool ks_display_last_key(char *,size_t,uint32_t *,uint8_t *);
     char text[192], fitted[192];
-    if(!ks_display_last_key(text,sizeof(text)))return;
+    if(!ks_display_last_key(text,sizeof(text),NULL,NULL))return;
     display_key_text(fitted,text,&lv_font_montserrat_12,24);
     struct zmk_widget_status *widget;
     SYS_SLIST_FOR_EACH_CONTAINER(&widgets,widget,node){

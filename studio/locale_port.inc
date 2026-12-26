@@ -133,8 +133,11 @@ void ks_display_layer_name(unsigned layer, char *out, size_t size) {
 }
 #if IS_ENABLED(CONFIG_KEEBART_STUDIO)
 #include "display_event.h"
+#include "physical/display_position.h"
 ZMK_EVENT_IMPL(ks_display_key_changed);
 static uint16_t display_keycode;
+static uint8_t display_position;
+static uint32_t display_press_count;
 static unsigned display_computer;
 static bool display_has_key;
 static void display_key_refresh(struct k_work *work){(void)work;raise_ks_display_key_changed((struct ks_display_key_changed){.sequence=0});}
@@ -155,14 +158,23 @@ void ks_display_computer(uint8_t *number, uint8_t *count, char name[33]) {
     *number = ksl_display_computer(state.active.locales, locale_runtime.active, count, name);
     k_mutex_unlock(&state_mutex);
 }
+// Called under state_mutex before ks_position updates the held mask.
+static void display_physical_press(unsigned pos) {
+    if (pos >= KS_KEYS || (state.pressed & (1ULL << pos))) return;
+    display_position = ksh_display_zmk(KS_MODEL_ID, pos);
+    display_press_count++;
+    k_work_reschedule(&display_key_work, K_MSEC(20));
+}
 static void display_key_pressed(uint16_t code){
     display_keycode=code;display_computer=locale_runtime.active;display_has_key=true;
     k_work_reschedule(&display_key_work,K_MSEC(20));
 }
-bool ks_display_last_key(char *out,size_t size){
+bool ks_display_last_key(char *out,size_t size,uint32_t *count,uint8_t *position){
     if(!size)return false;
     out[0]=0;
     if(k_mutex_lock(&state_mutex,K_NO_WAIT)){k_work_reschedule(&display_key_work,K_MSEC(20));return false;}
+    if(count) *count = display_press_count;
+    if(position) *position = display_position;
     if(display_has_key){
         uint16_t actions[5];const uint16_t *dance=NULL;
         if(display_keycode>=KD_BASE&&display_keycode<KD_BASE+KD_COUNT){memcpy(actions,&state.active.dances[display_keycode-KD_BASE],sizeof(actions));dance=actions;}
@@ -171,6 +183,7 @@ bool ks_display_last_key(char *out,size_t size){
     k_mutex_unlock(&state_mutex);return true;
 }
 #else
+static void display_physical_press(unsigned pos){(void)pos;}
 static void display_key_pressed(uint16_t code){(void)code;}
 #endif
 extern void ks_power_sync_display_dark(bool dark);

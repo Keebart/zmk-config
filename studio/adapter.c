@@ -184,11 +184,13 @@ static void ks_live_state_overlay_toggle(bool down) {
     bool usb_ready = zmk_usb_get_conn_state() == ZMK_USB_CONN_HID && !state.unlocking;
     ksls_overlay_press(&ks_overlay, k_uptime_get_32(), usb_ready);
 }
+static void display_physical_press(unsigned pos);
 static int observe(const zmk_event_t *event) {
     const struct zmk_position_state_changed *pos = as_zmk_position_state_changed(event);
     k_mutex_lock(&state_mutex, K_FOREVER);
     if (pos) {
         lighting_activity = k_uptime_get_32();
+        if (pos->state) display_physical_press(pos->position);
         ks_position(&state, pos->position, pos->state, pos->timestamp);
         timing_event(pos->position,pos->state?KST_DOWN:KST_UP,0,pos->timestamp);
         if (!pos->state && ks_reset_key_take(&reset_key, k_uptime_get_32(), state.pressed == 0, state.unlocking || state.staging)) {

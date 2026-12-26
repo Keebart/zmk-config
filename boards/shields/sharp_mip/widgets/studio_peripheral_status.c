@@ -27,6 +27,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #include "display_sync.h"
 #include "mip_output.h"
+#include "physical/display_position.h"
 
 extern bool ks_power_swap_displays(void);
 
@@ -58,6 +59,9 @@ static void studio_render_preset(void) {
         studio_state.mods = studio_central_sync.mods;
         studio_state.locks = studio_central_sync.locks;
         studio_state.wpm = studio_central_sync.wpm;
+        studio_state.key_press_count = studio_central_sync.key_press_count;
+        ksh_display_unpack(studio_central_sync.position, &studio_state.last_key_column,
+                           &studio_state.last_key_row);
         memcpy(studio_state.layer_name, studio_central_sync.layer_name,
                KS_DISPLAY_SYNC_TEXT_LEN + 1u);
         memcpy(studio_state.last_key, studio_central_sync.last_key,
@@ -74,6 +78,8 @@ static void studio_render_preset(void) {
         studio_state.mods = 0u;
         studio_state.locks = 0u;
         studio_state.wpm = 0u;
+        studio_state.key_press_count = 0;
+        studio_state.last_key_column = studio_state.last_key_row = KSM_POSITION_NONE;
         strcpy(studio_state.layer_name,
                studio_state.peripheral_connected ? "SYNCING" : "OFFLINE");
         studio_state.last_key[0] = '\0';
@@ -182,6 +188,7 @@ ZMK_SUBSCRIPTION(widget_peripheral_status, zmk_split_peripheral_status_changed);
 
 int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     memset(&studio_state, 0, sizeof(studio_state));
+    studio_state.last_key_column = studio_state.last_key_row = KSM_POSITION_NONE;
     memset(&studio_central_sync, 0, sizeof(studio_central_sync));
     studio_has_central_sync = false;
     if (k_msgq_get(&studio_sync_q, &studio_central_sync, K_NO_WAIT) == 0) {

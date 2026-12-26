@@ -1,3 +1,13 @@
 name: keebart-studio-peripheral
 append:
   EXTRA_CONF_FILE: keebart.conf
+boards:
+  corne_choc_pro_right:
+    append:
+      EXTRA_CONF_FILE: corne_choc_pro_right.conf
+  sofle_choc_pro_right:
+    append:
+      EXTRA_CONF_FILE: sofle_choc_pro_right.conf
+  piantor_pro_bt_right:
+    append:
+      EXTRA_CONF_FILE: piantor_pro_bt_right.conf

@@ -7,6 +7,8 @@
 
 #include <stdint.h>
 
+#define KSM_POSITION_NONE 255u
+
 #define KSM_WIDTH 68u
 #define KSM_HEIGHT 160u
 #define KSM_FB_BYTES ((KSM_WIDTH * KSM_HEIGHT) / 8u) /* 1360 bytes */
@@ -55,6 +57,11 @@ typedef struct {
     uint8_t computer;       /* Active Studio bindings, 1..6. Zero when unavailable. */
     uint8_t computer_count; /* Number of configured Studio computers. */
     char computer_name[33]; /* NUL-terminated display label, independent of the BT slot. */
+    /* Latest physical press, independent of last_key and active bindings.
+     * Snapshots can skip presses. Never retain a sequence of keys or positions. */
+    uint32_t key_press_count; /* wraps at 2^32, resets on central restart */
+    uint8_t last_key_column;  /* left to right 0..11, 255 when unavailable */
+    uint8_t last_key_row;     /* number, upper, home, lower, thumb = 0..4 or 255 */
 } ksm_state_t;
 
 /* Every Sharp MiP preset implements these two renderers.

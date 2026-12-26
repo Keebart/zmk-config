@@ -9,8 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
-// v2 adds a separate Studio computer number, count and 32 printable name bytes.
-#define KS_DISPLAY_SYNC_SIZE 72u
+// v3 adds the latest physical position and a little-endian press counter.
+#define KS_DISPLAY_SYNC_SIZE 77u
 #define KS_DISPLAY_SYNC_TEXT_LEN 12u
 
 struct ks_display_sync_state {
@@ -26,6 +26,8 @@ struct ks_display_sync_state {
     char last_key[KS_DISPLAY_SYNC_TEXT_LEN + 1u];
     uint8_t computer, computer_count;
     char computer_name[33];
+    uint8_t position;
+    uint32_t key_press_count;
 };
 
 static inline uint16_t ks_display_sync_crc(const uint8_t *data, size_t len) {
@@ -64,7 +66,7 @@ static inline void ks_display_sync_encode(const struct ks_display_sync_state *s,
     memset(out, 0, KS_DISPLAY_SYNC_SIZE);
     out[0] = (uint8_t)'D';
     out[1] = (uint8_t)'S';
-    out[2] = 2u;
+    out[2] = 3u;
     out[3] = KS_DISPLAY_SYNC_SIZE - 6u;
     if (s) {
         out[4] = s->transport <= 1u ? s->transport : 1u;
@@ -77,6 +79,8 @@ static inline void ks_display_sync_encode(const struct ks_display_sync_state *s,
         out[11] = s->wpm;
         ks_display_sync_pack_ascii(out + 12u, s->layer_name, KS_DISPLAY_SYNC_TEXT_LEN);
         ks_display_sync_pack_ascii(out + 24u, s->last_key, KS_DISPLAY_SYNC_TEXT_LEN);
+        out[70] = s->position <= 60 ? s->position : 0;
+        for (unsigned i = 0; i < 4; i++) out[71 + i] = (uint8_t)(s->key_press_count >> (8 * i));
         if (s->computer && s->computer <= s->computer_count && s->computer_count <= 6u) {
             out[36] = s->computer;
             out[37] = s->computer_count;
@@ -93,14 +97,14 @@ static inline bool ks_display_sync_decode(const uint8_t *pkt, unsigned len,
     if (!pkt || !out || len != KS_DISPLAY_SYNC_SIZE) {
         return false;
     }
-    if (pkt[0] != (uint8_t)'D' || pkt[1] != (uint8_t)'S' || pkt[2] != 2u || pkt[3] != KS_DISPLAY_SYNC_SIZE - 6u) {
+    if (pkt[0] != (uint8_t)'D' || pkt[1] != (uint8_t)'S' || pkt[2] != 3u || pkt[3] != KS_DISPLAY_SYNC_SIZE - 6u) {
         return false;
     }
     uint16_t expected = (uint16_t)pkt[len - 2u] | ((uint16_t)pkt[len - 1u] << 8);
     if (ks_display_sync_crc(pkt, len - 2u) != expected) {
         return false;
     }
-    if (pkt[4] > 1u || pkt[5] >= 5u || pkt[36] > pkt[37] || pkt[37] > 6u || (!pkt[36] && pkt[37])) {
+    if (pkt[70] > 60 || pkt[4] > 1u || pkt[5] >= 5u || pkt[36] > pkt[37] || pkt[37] > 6u || (!pkt[36] && pkt[37])) {
         return false;
     }
     memset(out, 0, sizeof(*out));
@@ -112,6 +116,8 @@ static inline bool ks_display_sync_decode(const uint8_t *pkt, unsigned len,
     out->mods = (uint8_t)(pkt[9] & 0x0fu);
     out->locks = (uint8_t)(pkt[10] & 0x0fu);
     out->wpm = pkt[11];
+    out->position = pkt[70];
+    for (unsigned i = 0; i < 4; i++) out->key_press_count |= (uint32_t)pkt[71 + i] << (8 * i);
     out->computer = pkt[36];
     out->computer_count = pkt[37];
     if (out->computer) ks_display_sync_unpack_ascii(out->computer_name, pkt + 38u, 32u);

@@ -32,7 +32,7 @@
 
 extern void ks_display_layer_name(unsigned layer, char *out, size_t size);
 extern void ks_display_computer(uint8_t *, uint8_t *, char [33]);
-extern bool ks_display_last_key(char *out, size_t size);
+extern bool ks_display_last_key(char *out, size_t size, uint32_t *count, uint8_t *position);
 extern bool is_caps_word_on(void);
 extern uint8_t get_oneshot_mods(void);
 extern void ks_lighting_wake(void);
@@ -149,7 +149,7 @@ static bool refresh_sync_locked(void) {
     }
 
     char key_text[192];
-    if (ks_display_last_key(key_text, sizeof(key_text))) {
+    if (ks_display_last_key(key_text, sizeof(key_text), &next.key_press_count, &next.position)) {
         copy_ascii_bounded(next.last_key, sizeof(next.last_key), key_text);
     }
 

@@ -35,10 +35,11 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include "display_event.h"
 #include "status.h"
 #include "mip_output.h"
+#include "physical/display_position.h"
 
 extern void ks_display_layer_name(unsigned layer, char *out, size_t size);
 extern void ks_display_computer(uint8_t *, uint8_t *, char [33]);
-extern bool ks_display_last_key(char *out, size_t size);
+extern bool ks_display_last_key(char *out, size_t size, uint32_t *count, uint8_t *position);
 extern bool is_caps_word_on(void);
 extern uint8_t get_oneshot_mods(void);
 extern bool ks_power_swap_displays(void);
@@ -335,7 +336,9 @@ ZMK_SUBSCRIPTION(widget_wpm_status, zmk_wpm_state_changed);
 static void studio_input_work_fn(struct k_work *work) {
     (void)work;
     char text[192];
-    if (ks_display_last_key(text, sizeof(text))) {
+    uint8_t position;
+    if (ks_display_last_key(text, sizeof(text), &studio_state.key_press_count, &position)) {
+        ksh_display_unpack(position, &studio_state.last_key_column, &studio_state.last_key_row);
         copy_ascii_bounded(studio_state.last_key, sizeof(studio_state.last_key), text);
     }
     ks_display_computer(&studio_state.computer, &studio_state.computer_count, studio_state.computer_name);
@@ -365,6 +368,7 @@ ZMK_SUBSCRIPTION(widget_studio_input, zmk_hid_indicators_changed);
 
 int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     memset(&studio_state, 0, sizeof(studio_state));
+    studio_state.last_key_column = studio_state.last_key_row = KSM_POSITION_NONE;
     studio_state.central_battery = zmk_battery_state_of_charge();
 #if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     studio_state.central_charging = zmk_usb_is_powered() ? 1u : 0u;

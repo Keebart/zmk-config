@@ -32,3 +32,9 @@ endchoice
 config KEEBART_STUDIO_PERIPHERAL
     bool "Keebart Studio split lighting receiver"
     depends on ZMK_SPLIT && !ZMK_SPLIT_ROLE_CENTRAL
+
+config KEEBART_RIGHT_DFU
+    bool "Right peripheral USB update confirmation"
+    depends on KEEBART_STUDIO_PERIPHERAL && USB_DEVICE_STACK
+    depends on BOARD_CORNE_CHOC_PRO_RIGHT || BOARD_SOFLE_CHOC_PRO_RIGHT || BOARD_PIANTOR_PRO_BT_RIGHT
+    select USB_DEVICE_HID
