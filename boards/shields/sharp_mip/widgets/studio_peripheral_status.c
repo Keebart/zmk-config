@@ -34,7 +34,15 @@ extern bool ks_power_swap_displays(void);
 static sys_slist_t widgets = SYS_SLIST_STATIC_INIT(&widgets);
 static ksm_state_t studio_state;
 
-K_MSGQ_DEFINE(studio_sync_q, sizeof(struct ks_display_sync_state), 1, 4);
+// The display queue can coalesce a disconnect and a quick reconnect. Tag the
+// queued snapshot locally so a new central never inherits the previous baseline.
+static atomic_t studio_link;
+struct studio_sync_sample {
+    atomic_val_t link;
+    struct ks_display_sync_state data;
+};
+K_MSGQ_DEFINE(studio_sync_q, sizeof(struct studio_sync_sample), 1, 4);
+static atomic_val_t studio_central_link;
 static struct ks_display_sync_state studio_central_sync;
 static bool studio_has_central_sync;
 
@@ -46,7 +54,8 @@ static void studio_render_preset(void) {
     studio_state.now_ms = (uint32_t)k_uptime_get();
     studio_state.central_battery = studio_state.peripheral_battery;
     studio_state.central_charging = studio_state.peripheral_charging;
-    if (studio_state.peripheral_connected && studio_has_central_sync) {
+    if (studio_state.peripheral_connected && studio_has_central_sync &&
+        studio_central_link == atomic_get(&studio_link)) {
         studio_state.transport = studio_central_sync.transport;
         studio_state.active_profile = studio_central_sync.active_profile;
         studio_state.profiles_bonded = studio_central_sync.profiles_bonded;
@@ -59,7 +68,6 @@ static void studio_render_preset(void) {
         studio_state.mods = studio_central_sync.mods;
         studio_state.locks = studio_central_sync.locks;
         studio_state.wpm = studio_central_sync.wpm;
-        studio_state.key_press_count = studio_central_sync.key_press_count;
         ksh_display_unpack(studio_central_sync.position, &studio_state.last_key_column,
                            &studio_state.last_key_row);
         memcpy(studio_state.layer_name, studio_central_sync.layer_name,
@@ -78,7 +86,6 @@ static void studio_render_preset(void) {
         studio_state.mods = 0u;
         studio_state.locks = 0u;
         studio_state.wpm = 0u;
-        studio_state.key_press_count = 0;
         studio_state.last_key_column = studio_state.last_key_row = KSM_POSITION_NONE;
         strcpy(studio_state.layer_name,
                studio_state.peripheral_connected ? "SYNCING" : "OFFLINE");
@@ -91,24 +98,37 @@ static void studio_render_preset(void) {
     }
 }
 
+static bool studio_take_sync(void) {
+    struct studio_sync_sample next;
+    if (k_msgq_get(&studio_sync_q, &next, K_NO_WAIT) != 0 ||
+        next.link != atomic_get(&studio_link) || !zmk_split_bt_peripheral_is_connected()) {
+        return false;
+    }
+    // Count only presses observed on this link. The first snapshot is history,
+    // and unsigned subtraction handles both missed frames and 32-bit rollover.
+    if (studio_has_central_sync && studio_central_link == next.link) {
+        studio_state.key_press_count += next.data.key_press_count - studio_central_sync.key_press_count;
+    }
+    studio_central_sync = next.data;
+    studio_central_link = next.link;
+    studio_has_central_sync = true;
+    studio_state.peripheral_connected = true;
+    return true;
+}
+
 static void studio_sync_work_fn(struct k_work *work) {
     (void)work;
-    struct ks_display_sync_state next;
-    if (k_msgq_get(&studio_sync_q, &next, K_NO_WAIT) == 0) {
-        studio_central_sync = next;
-        studio_has_central_sync = true;
-        studio_state.peripheral_connected = zmk_split_bt_peripheral_is_connected();
-        studio_mip_flush();
-    }
+    if (studio_take_sync()) studio_mip_flush();
 }
 
 static K_WORK_DEFINE(studio_sync_work, studio_sync_work_fn);
 
 bool ks_display_sync_receive(const uint8_t *packet, unsigned len) {
-    struct ks_display_sync_state next;
-    if (!ks_display_sync_decode(packet, len, &next)) {
+    struct studio_sync_sample next = {.link = atomic_get(&studio_link)};
+    if (!ks_display_sync_decode(packet, len, &next.data)) {
         return false;
     }
+    if (!zmk_split_bt_peripheral_is_connected()) return true;
     k_msgq_purge(&studio_sync_q);
     (void)k_msgq_put(&studio_sync_q, &next, K_NO_WAIT);
     if (zmk_display_is_initialized()) {
@@ -170,14 +190,15 @@ ZMK_SUBSCRIPTION(widget_battery_status, zmk_usb_conn_state_changed);
 
 static struct peripheral_status_state get_state(const zmk_event_t *eh) {
     (void)eh;
-    return (struct peripheral_status_state){.connected = zmk_split_bt_peripheral_is_connected()};
+    bool connected = zmk_split_bt_peripheral_is_connected();
+    if (!connected) atomic_inc(&studio_link);
+    return (struct peripheral_status_state){.connected = connected};
 }
 
 static void output_status_update_cb(struct peripheral_status_state st) {
     studio_state.peripheral_connected = st.connected ? 1u : 0u;
     if (!st.connected) {
         studio_has_central_sync = false;
-        k_msgq_purge(&studio_sync_q);
     }
     studio_mip_flush();
 }
@@ -191,9 +212,7 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     studio_state.last_key_column = studio_state.last_key_row = KSM_POSITION_NONE;
     memset(&studio_central_sync, 0, sizeof(studio_central_sync));
     studio_has_central_sync = false;
-    if (k_msgq_get(&studio_sync_q, &studio_central_sync, K_NO_WAIT) == 0) {
-        studio_has_central_sync = true;
-    }
+    (void)studio_take_sync();
     studio_state.peripheral_battery = zmk_battery_state_of_charge();
 #if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     studio_state.peripheral_charging = zmk_usb_is_powered() ? 1u : 0u;
