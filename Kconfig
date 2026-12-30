@@ -1,0 +1,11 @@
+config LOW_BATTERY_BLINK
+    bool "Blink RGB red on low battery"
+    depends on ZMK_RGB_UNDERGLOW && ZMK_BATTERY_REPORTING
+
+config LOW_BATTERY_BLINK_THRESHOLD
+    int "Warn at or below this battery percentage"
+    default 20
+
+config LOW_BATTERY_BLINK_INTERVAL_MIN
+    int "Minutes between warnings"
+    default 10
